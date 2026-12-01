@@ -1,0 +1,2 @@
+LipOS 0.1 — musl libc, everything else in Rust.
+Try: ls /, cat /proc/version, uname -a, ps, mount

@@ -1,0 +1,8 @@
+[unit]
+description = getty on tty1 (console)
+type = simple
+restart = always
+stage = console
+
+[service]
+exec = /bin/getty -a root tty1

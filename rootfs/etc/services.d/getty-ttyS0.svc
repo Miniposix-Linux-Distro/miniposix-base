@@ -1,0 +1,9 @@
+[unit]
+description = getty on ttyS0 (serial)
+type = simple
+restart = always
+stage = console
+condition_path = /dev/ttyS0
+
+[service]
+exec = /bin/getty -a root ttyS0
