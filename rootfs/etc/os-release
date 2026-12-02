@@ -1,7 +1,0 @@
-NAME="LipOS"
-ID=lipos
-VERSION="0.1"
-VERSION_ID="0.1"
-PRETTY_NAME="LipOS 0.1 (musl + rust)"
-HOME_URL="https://example.invalid/lipos"
-ANSI_COLOR="0;37"

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Minimal runlevel hook for s6-linux-init.
+# This image starts its services directly from rc.init, so there is no
+# s6-rc bundle switch to perform here.
+set -eu
+
+[ "$#" -gt 0 ] || { echo 'runlevel: fatal: too few arguments' >&2; exit 100; }
+exit 0

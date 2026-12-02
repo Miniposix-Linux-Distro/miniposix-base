@@ -1,0 +1,167 @@
+#!/bin/sh
+# pkg - minimal KISS-compatible package manager (POSIX sh, <500 lines)
+set -eu
+
+: "${PKG_ROOT:=/}"
+: "${PKG_DB:=${PKG_ROOT%/}/var/db/pkg/installed}"
+: "${PKG_REPO:=/var/lib/pkg/repo}"
+: "${PKG_SRC:=${PKG_ROOT%/}/var/cache/pkg/src}"
+: "${PKG_BIN:=${PKG_ROOT%/}/var/cache/pkg/bin}"
+: "${PKG_BUILD:=${PKG_ROOT%/}/var/cache/pkg/build}"
+
+log() { printf 'pkg: %s\n' "$*" >&2; }
+die() { printf 'pkg: ERROR: %s\n' "$*" >&2; exit 1; }
+usage() { printf 'usage: pkg {build|install|remove|checksum|list} [name]\n' >&2; exit 1; }
+
+pkg_dir() {
+    _n=$1
+    _p="${PKG_PATH:-${PKG_REPO}}"
+    _ifs=$IFS; IFS=:
+    for _d in ${_p}; do
+        [ -n "${_d}" ] || continue
+        if [ -f "${_d}/${_n}/build" ]; then IFS=${_ifs}; printf '%s\n' "${_d}/${_n}"; return 0; fi
+    done
+    IFS=${_ifs}
+    return 1
+}
+
+read_version() {
+    [ -f "$1/version" ] && head -n 1 "$1/version" | awk '{print $1}' || printf '0\n'
+}
+
+fetch_sources() {
+    _n=$1; _d=$2
+    [ -f "${_d}/sources" ] || return 0
+    mkdir -p "${PKG_SRC}/${_n}"
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _url=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _out=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -n "${_out}" ] || _out=$(basename "${_url}")
+        case "${_url}" in
+            git+*)
+                _git=$(printf '%s\n' "${_url}" | sed 's/^git+//; s/@.*$//')
+                _ref=$(printf '%s\n' "${_url}" | sed -n 's/.*@//p')
+                _dst="${PKG_SRC}/${_n}/${_out}"
+                if [ -d "${_dst}/.git" ]; then
+                    (cd "${_dst}" && git fetch --depth 1 origin "${_ref}" && git checkout FETCH_HEAD) >/dev/null 2>&1 || true
+                else
+                    rm -rf "${_dst}"
+                    git init "${_dst}" >/dev/null
+                    (cd "${_dst}" && git remote add origin "${_git}" && git fetch --depth 1 origin "${_ref}" && git checkout FETCH_HEAD) >/dev/null
+                fi
+                ;;
+            *)
+                _dst="${PKG_SRC}/${_n}/${_out}"
+                if [ ! -f "${_dst}" ]; then
+                    log "fetch ${_url}"
+                    if command -v curl >/dev/null 2>&1; then curl -fsSL -o "${_dst}" "${_url}";
+                    elif command -v wget >/dev/null 2>&1; then wget -q -O "${_dst}" "${_url}";
+                    else die "curl/wget required"; fi
+                fi
+                ;;
+        esac
+    done < "${_d}/sources"
+}
+
+verify_checksums() {
+    _n=$1; _d=$2
+    [ -f "${_d}/checksums" ] || { log "no checksums for ${_n}"; return 0; }
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _sum=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _f=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -f "${PKG_SRC}/${_n}/${_f}" ] || die "missing source: ${_f}"
+        _act=$(sha256sum "${PKG_SRC}/${_n}/${_f}" | awk '{print $1}')
+        [ "${_sum}" = "${_act}" ] || die "checksum mismatch: ${_f}"
+    done < "${_d}/checksums"
+}
+
+do_checksum() {
+    _n=$1; _d=$(pkg_dir "${_n}") || die "not found: ${_n}"
+    fetch_sources "${_n}" "${_d}"
+    : > "${_d}/checksums.tmp"
+    [ -f "${_d}/sources" ] || { : > "${_d}/checksums"; return 0; }
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _url=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _out=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -n "${_out}" ] || _out=$(basename "${_url}")
+        case "${_url}" in git+*) continue ;; esac
+        sha256sum "${PKG_SRC}/${_n}/${_out}" | awk -v n="${_out}" '{print $1"  "n}' >> "${_d}/checksums.tmp"
+    done < "${_d}/sources"
+    mv "${_d}/checksums.tmp" "${_d}/checksums"
+    log "wrote ${_d}/checksums"
+}
+
+do_build() {
+    _n=$1; _d=$(pkg_dir "${_n}") || die "not found: ${_n}"
+    _v=$(read_version "${_d}")
+    _w="${PKG_BUILD}/${_n}"; _dest="${_w}/pkg"; _pkg="${PKG_BIN}/${_n}@${_v}.tar.gz"
+    rm -rf "${_w}"; mkdir -p "${_w}/src" "${_dest}" "${PKG_BIN}" "${PKG_SRC}/${_n}"
+    fetch_sources "${_n}" "${_d}"
+    verify_checksums "${_n}" "${_d}"
+    for _f in "${PKG_SRC}/${_n}"/*; do
+        [ -e "${_f}" ] || continue
+        case "${_f}" in
+            *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar) tar -xf "${_f}" -C "${_w}/src" ;;
+            *) cp -a "${_f}" "${_w}/src/" ;;
+        esac
+    done
+    [ -f "${_d}/build" ] || die "missing build script"
+    (cd "${_w}/src" && DESTDIR="${_dest}" PKG_DIR="${_d}" PKG_NAME="${_n}" PKG_VERSION="${_v}" sh "${_d}/build")
+    (cd "${_dest}" && tar -czf "${_pkg}" .)
+    log "built ${_pkg}"
+}
+
+do_install() {
+    _n=$1; _d=$(pkg_dir "${_n}") || die "not found: ${_n}"
+    _v=$(read_version "${_d}")
+    _pkg="${PKG_BIN}/${_n}@${_v}.tar.gz"
+    [ -f "${_pkg}" ] || do_build "${_n}"
+    _db="${PKG_DB}/${_n}"
+    [ -d "${_db}" ] && do_remove "${_n}"
+    mkdir -p "${_db}" "${PKG_ROOT%/}/"
+    tar -xzf "${_pkg}" -C "${PKG_ROOT%/}/"
+    (cd "${PKG_ROOT%/}/" && tar -tzf "${_pkg}" | sed 's#^\./##; /^$/d' | sort -r) > "${_db}/manifest"
+    printf '%s\n' "${_v}" > "${_db}/version"
+    log "installed ${_n} ${_v}"
+}
+
+do_remove() {
+    _n=$1; _db="${PKG_DB}/${_n}"
+    [ -d "${_db}" ] || die "not installed: ${_n}"
+    if [ -f "${_db}/manifest" ]; then
+        while IFS= read -r _f || [ -n "${_f}" ]; do
+            [ -z "${_f}" ] && continue
+            _p="${PKG_ROOT%/}/${_f}"
+            if [ -L "${_p}" ] || [ -f "${_p}" ]; then rm -f "${_p}";
+            elif [ -d "${_p}" ]; then rmdir "${_p}" 2>/dev/null || true; fi
+        done < "${_db}/manifest"
+    fi
+    rm -rf "${_db}"
+    log "removed ${_n}"
+}
+
+do_list() {
+    [ -d "${PKG_DB}" ] || exit 0
+    for _p in "${PKG_DB}"/*; do
+        [ -d "${_p}" ] || continue
+        _n=$(basename "${_p}"); _v=$(cat "${_p}/version" 2>/dev/null || printf 'unknown')
+        printf '%s %s\n' "${_n}" "${_v}"
+    done
+}
+
+[ $# -lt 1 ] && usage
+_cmd=$1; shift
+case "${_cmd}" in
+    build)    [ $# -eq 1 ] || usage; do_build "$1" ;;
+    install)  [ $# -eq 1 ] || usage; do_install "$1" ;;
+    remove)   [ $# -eq 1 ] || usage; do_remove "$1" ;;
+    checksum) [ $# -eq 1 ] || usage; do_checksum "$1" ;;
+    list)     [ $# -eq 0 ] || usage; do_list ;;
+    *) usage ;;
+esac

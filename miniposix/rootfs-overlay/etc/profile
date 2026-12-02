@@ -1,0 +1,7 @@
+# /etc/profile - minimal POSIX profile
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export LANG=C.UTF-8
+umask 022
+[ -f /etc/hostname ] && HOSTNAME=$(cat /etc/hostname) && export HOSTNAME
+PS1='$(id -un)@${HOSTNAME:-miniposix}:$PWD\$ '
+export PS1

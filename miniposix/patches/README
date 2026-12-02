@@ -1,0 +1,2 @@
+Unified diff patches (-u) applied with `patch -p1` by build scripts.
+Name patches as: <package>-<short-desc>.patch

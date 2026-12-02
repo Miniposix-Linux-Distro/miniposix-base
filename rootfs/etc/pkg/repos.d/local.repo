@@ -1,4 +1,0 @@
-# Packages shipped with the LipOS image: the base system, and the source used
-# by `pkg-base install system` and `pkg-base repair`.
-url=/var/cache/pkg/repo
-enabled=1

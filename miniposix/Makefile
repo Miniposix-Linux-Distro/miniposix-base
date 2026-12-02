@@ -1,0 +1,58 @@
+.POSIX:
+# Miniposix top-level Makefile (POSIX make compatible where possible)
+# Host GNU make is allowed for convenience.
+
+ROOT := $(CURDIR)
+BUILD_DIR := $(ROOT)/build
+ROOTFS := $(BUILD_DIR)/rootfs
+ISO := $(BUILD_DIR)/miniposix-x86_64.iso
+
+SHELL := /bin/sh
+
+.PHONY: all clean kernel userland iso test toolchain libc init network crypto rootfs image prepare lint
+
+all: prepare toolchain kernel libc userland init network crypto rootfs image
+
+prepare:
+	$(SHELL) $(ROOT)/scripts/00-prepare-host.sh
+
+toolchain: prepare
+	$(SHELL) $(ROOT)/scripts/01-build-cross-toolchain.sh
+
+kernel: toolchain
+	$(SHELL) $(ROOT)/scripts/02-build-kernel.sh
+
+libc: toolchain
+	$(SHELL) $(ROOT)/scripts/03-build-libc.sh
+
+userland: libc
+	$(SHELL) $(ROOT)/scripts/04-build-userland.sh
+
+init: libc
+	$(SHELL) $(ROOT)/scripts/05-build-init.sh
+
+network: libc
+	$(SHELL) $(ROOT)/scripts/06-build-network.sh
+
+crypto: libc
+	$(SHELL) $(ROOT)/scripts/07-build-crypto.sh
+
+rootfs: userland init network crypto
+	$(SHELL) $(ROOT)/scripts/08-populate-rootfs.sh
+
+image: kernel rootfs
+	$(SHELL) $(ROOT)/scripts/09-create-image.sh
+
+iso: image
+
+test:
+	$(SHELL) $(ROOT)/tests/qemu-run.sh $(ISO)
+
+lint:
+	shellcheck -s sh $(ROOT)/scripts/*.sh $(ROOT)/scripts/pkg $(ROOT)/packages/*/build $(ROOT)/rootfs-overlay/usr/bin/pkg $(ROOT)/rootfs-overlay/etc/s6-linux-init/skel/* $(ROOT)/rootfs-overlay/etc/s6-rc/*/run
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+distclean: clean
+	@echo "distclean: build artifacts removed"

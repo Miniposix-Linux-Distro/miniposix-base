@@ -1,0 +1,4 @@
+#!/bin/sh
+# Last-resort hook: nothing to do after filesystems are unmounted.
+set -eu
+exit 0

@@ -1,0 +1,42 @@
+#!/bin/sh
+# Minimal early rc.init for s6-linux-init-maker -f skel
+# Mount virtual filesystems and start basic services
+set -eu
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+mount -t proc proc /proc || true
+mount -t sysfs sysfs /sys || true
+mount -t devtmpfs devtmpfs /dev || true
+mount -t tmpfs tmpfs /run || true
+mount -t tmpfs tmpfs /tmp || true
+mkdir -p /run/service /run/resolv.conf.d /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts || true
+mount -t tmpfs tmpfs /dev/shm || true
+
+# hostname
+[ -f /etc/hostname ] && hostname "$(cat /etc/hostname)" || true
+
+# mdevd coldplug / device manager (best effort)
+if command -v mdevd >/dev/null 2>&1; then
+    mdevd -D 3 &
+    mdevd-coldplug || true
+fi
+
+# networking: bring up loopback
+if command -v ip >/dev/null 2>&1; then
+    ip link set lo up || true
+fi
+
+# start DHCP in background on eth0 if present
+if command -v sdhcp >/dev/null 2>&1; then
+    sdhcp eth0 >/run/sdhcp.eth0.log 2>&1 &
+fi
+
+# bring up getty on ttyS0 for serial console
+if command -v getty >/dev/null 2>&1; then
+    getty 115200 ttyS0 &
+elif command -v agetty >/dev/null 2>&1; then
+    agetty -L 115200 ttyS0 vt100 &
+fi

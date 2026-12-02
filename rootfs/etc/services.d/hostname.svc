@@ -1,8 +1,0 @@
-# Runs before the console units; oneshot means PID1 waits for it.
-[unit]
-description = Apply /etc/hostname
-type = oneshot
-restart = no
-
-[service]
-exec = /bin/sh -c "hostname $(cat /etc/hostname)"

@@ -1,8 +1,0 @@
-# Upstream LipOS repository (git over ssh).
-# The deploy key of this machine is /etc/pkg/ssh/id_ed25519 (public part in
-# id_ed25519.pub) -- add the public key to the repository as a read-only key.
-#
-# Put the repository URL here and set enabled=1, or run:
-#   pkg repo add lipos git@github.com:USER/lipos-pkgs.git
-url=git@github.com:USER/lipos-pkgs.git
-enabled=0

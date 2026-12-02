@@ -1,0 +1,5 @@
+#!/bin/sh
+# Simple DHCP on first ethernet-like interface; override with /etc/sdhcp.iface
+iface=eth0
+[ -f /etc/sdhcp.iface ] && iface=$(cat /etc/sdhcp.iface)
+exec /usr/sbin/sdhcp "${iface}"
