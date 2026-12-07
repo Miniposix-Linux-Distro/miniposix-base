@@ -1,0 +1,28 @@
+# name	script	variable	latest source	tarball	auto	package recipes
+dash	scripts/04-build-userland.sh	DASH	sed:http://gondor.apana.org.au/~herbert/dash/files/|s/.*dash-([0-9][0-9.]*)\.tar\.gz.*/\1/p	http://gondor.apana.org.au/~herbert/dash/files/dash-@V@.tar.gz	yes	packages/dash/build	
+libarchive	scripts/04-build-userland.sh	LIBARCHIVE	github:libarchive/libarchive	https://www.libarchive.org/downloads/libarchive-@V@.tar.xz	yes	packages/libarchive/build	
+iproute2	scripts/06-build-network.sh	IPROUTE2	sed:https://www.kernel.org/pub/linux/utils/net/iproute2/|s/.*iproute2-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://www.kernel.org/pub/linux/utils/net/iproute2/iproute2-@V@.tar.xz	yes	packages/iproute2/build	
+libressl	scripts/07-build-crypto.sh	LIBRESSL	sed:https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/|s/.*libressl-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-@V@.tar.gz	yes	packages/libressl/build	
+skalibs	scripts/05-build-init.sh	SKALIBS	sed:https://skarnet.org/software/skalibs/|s/.*skalibs-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/skalibs/skalibs-@V@.tar.gz	yes	packages/s6/build packages/mdevd/build	
+execline	scripts/05-build-init.sh	EXECLINE	sed:https://skarnet.org/software/execline/|s/.*execline-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/execline/execline-@V@.tar.gz	yes	packages/s6/build	
+s6	scripts/05-build-init.sh	S6	sed:https://skarnet.org/software/s6/|s/.*s6-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/s6/s6-@V@.tar.gz	yes	packages/s6/build	
+s6-rc	scripts/05-build-init.sh	S6_RC	sed:https://skarnet.org/software/s6-rc/|s/.*s6-rc-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/s6-rc/s6-rc-@V@.tar.gz	yes	packages/s6/build	
+s6-linux-init	scripts/05-build-init.sh	S6_LINUX_INIT	sed:https://skarnet.org/software/s6-linux-init/|s/.*s6-linux-init-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/s6-linux-init/s6-linux-init-@V@.tar.gz	yes	packages/s6/build	
+mdevd	scripts/05-build-init.sh	MDEVD	sed:https://skarnet.org/software/mdevd/|s/.*mdevd-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://skarnet.org/software/mdevd/mdevd-@V@.tar.gz	yes	packages/mdevd/build	
+zlib	scripts/10-build-packages.sh	ZLIB	sed:https://zlib.net/|s/.*zlib-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://zlib.net/fossils/zlib-@V@.tar.gz	yes	packages/zlib/build	
+xz	scripts/10-build-packages.sh	XZ	github:tukaani-project/xz	https://github.com/tukaani-project/xz/releases/download/v@V@/xz-@V@.tar.xz	yes	packages/xz/build	
+fuse3	scripts/10-build-packages.sh	FUSE3	github:libfuse/libfuse|fuse-	https://github.com/libfuse/libfuse/releases/download/fuse-@V@/fuse-@V@.tar.gz	yes	packages/fuse3/build	
+zstd	scripts/10-build-packages.sh	ZSTD	github:meta/zstd	https://github.com/meta/zstd/releases/download/v@V@/zstd-@V@.tar.gz	yes	packages/zstd/build	
+curl	scripts/10-build-packages.sh	CURL	sed:https://curl.se/download.html|s/.*curl-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://curl.se/download/curl-@V@.tar.xz	yes	packages/curl/build	
+git	scripts/10-build-packages.sh	GIT	sed:https://www.kernel.org/pub/software/scm/git/|s/.*git-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://www.kernel.org/pub/software/scm/git/git-@V@.tar.xz	yes	packages/git/build	
+util-linux	scripts/10-build-packages.sh	UTIL_LINUX	ghtags:util-linux/util-linux	https://www.kernel.org/pub/linux/utils/util-linux/v@MM@/util-linux-@V@.tar.xz	yes	packages/util-linux/build	
+e2fsprogs	scripts/10-build-packages.sh	E2FSPROGS	ghtags:tytso/e2fsprogs	https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v@V@/e2fsprogs-@V@.tar.gz	yes	packages/e2fsprogs/build	
+dosfstools	scripts/10-build-packages.sh	DOSFSTOOLS	github:dosfstools/dosfstools	https://github.com/dosfstools/dosfstools/releases/download/v@V@/dosfstools-@V@.tar.gz	yes	packages/dosfstools/build	
+gzip	scripts/10-build-packages.sh	GZIP	sed:https://ftp.gnu.org/gnu/gzip/|s/.*gzip-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://ftp.gnu.org/gnu/gzip/gzip-@V@.tar.xz	yes	packages/gzip/build	
+patch	scripts/10-build-packages.sh	PATCH	sed:https://ftp.gnu.org/gnu/patch/|s/.*patch-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://ftp.gnu.org/gnu/patch/patch-@V@.tar.xz	yes	packages/patch/build	
+diffutils	scripts/10-build-packages.sh	DIFFUTILS	sed:https://ftp.gnu.org/gnu/diffutils/|s/.*diffutils-([0-9][0-9.]*)\.tar\.xz.*/\1/p	https://ftp.gnu.org/gnu/diffutils/diffutils-@V@.tar.xz	yes	packages/diffutils/build	
+opendoas	scripts/10-build-packages.sh	OPENDOAS	github:Duncaen/OpenDoas	https://github.com/Duncaen/OpenDoas/releases/download/v@V@/opendoas-@V@.tar.xz	yes	packages/opendoas/build	
+kernel	scripts/02-build-kernel.sh	KERNEL	awk:https://www.kernel.org/releases.json|/latest_stable/ { f = 1 } f && /"version"/ { v = $2; gsub(/[^0-9.]/, "", v); print v; exit }	https://cdn.kernel.org/pub/linux/kernel/v@M@/linux-@V@.tar.xz	manual	-	
+musl	scripts/03-build-libc.sh	MUSL	sed:https://musl.libc.org/releases.html|s/.*musl-([0-9][0-9.]*)\.tar\.gz.*/\1/p	https://musl.libc.org/releases/musl-@V@.tar.gz	manual	-	
+limine	scripts/10-build-packages.sh	LIMINE	github:limine-bootloader/limine	https://github.com/limine-bootloader/limine/releases/download/v@V@/limine-@V@.tar.gz	manual	-	
+posixtestsuite	tests/posix-tests.sh	POSIX_TEST	none:n/a	n/a	manual	-	

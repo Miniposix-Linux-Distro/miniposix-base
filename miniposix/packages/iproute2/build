@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd iproute2-6.12.0
+cd iproute2-7.3.0
 printf 'TC_CONFIG_NO_XT:=y\nHAVE_MNL:=n\nHAVE_ELF:=n\nHAVE_SELINUX:=n\nHAVE_BERKELEY_DB:=n\nIP_CONFIG_SETNS:=y\nCFLAGS += -DHAVE_SETNS\nCFLAGS += -DHAVE_HANDLE_AT\nCFLAGS += -include limits.h\n' > config.mk
 make clean >/dev/null 2>&1 || true
 # Do not override CFLAGS: iproute2 needs its own include flags.

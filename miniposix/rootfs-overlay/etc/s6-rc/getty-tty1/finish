@@ -1,0 +1,3 @@
+#!/bin/sh
+# Wait briefly before s6-supervise restarts getty.
+sleep 1

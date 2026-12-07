@@ -1,0 +1,99 @@
+#!/bin/sh
+# Live ISO initramfs init.
+#
+# The ISO carries the full root filesystem as a SquashFS image and a writable
+# tmpfs overlay on top of it.  Keeping the initramfs tiny lets Limine finish
+# loading in well under a second, so the kernel boot logo appears at the start
+# of boot instead of after a large archive has been read from the CD.
+set -eu
+
+PATH=/bin:/sbin
+export PATH
+
+# /dev is an empty ramfs directory at this point.  The kernel may already have
+# warned that it could not open /dev/console, so create the node before
+# redirecting stdio and mounting devtmpfs over it.
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+[ -e /dev/console ] || mknod /dev/console c 5 1 2>/dev/null || true
+[ -e /dev/null ] || mknod /dev/null c 1 3 2>/dev/null || true
+exec </dev/console >/dev/console 2>&1
+
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null || true
+mkdir -p /iso /squash /overlay /newroot
+
+# util-linux mount uses /dev/loop-control to pick a loop device.  With the
+# loop driver built in the nodes normally exist, but create them if devtmpfs
+# did not expose them yet.
+[ -e /dev/loop-control ] || mknod /dev/loop-control c 10 237 2>/dev/null || true
+[ -e /dev/loop0 ] || mknod /dev/loop0 b 7 0 2>/dev/null || true
+
+# Find the ISO by trying the usual optical/USB block devices first, then by
+# its volume label for machines where the device name is different.
+_iso_dev=""
+for _dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3 \
+    /dev/sda /dev/sdb /dev/sdc /dev/vda /dev/vdb; do
+    [ -b "${_dev}" ] || continue
+    if mount -t iso9660 -o ro "${_dev}" /iso 2>/dev/null; then
+        if [ -f /iso/boot/rootfs.squashfs ]; then
+            _iso_dev=${_dev}
+            break
+        fi
+        umount /iso 2>/dev/null || true
+    fi
+done
+if [ -z "${_iso_dev}" ] && [ -x /bin/blkid ]; then
+    _label_dev=$(/bin/blkid -L MINIPOSIX -o device 2>/dev/null) || true
+    if [ -n "${_label_dev}" ]; then
+        if mount -t iso9660 -o ro "${_label_dev}" /iso 2>/dev/null; then
+            if [ -f /iso/boot/rootfs.squashfs ]; then
+                _iso_dev=${_label_dev}
+            else
+                umount /iso 2>/dev/null || true
+            fi
+        fi
+    fi
+fi
+if [ -z "${_iso_dev}" ]; then
+    echo "live: cannot find the Miniposix ISO" >&2
+    exec /bin/sh
+fi
+
+# ubase mount has no -o loop support, so attach the image to a free loop
+# device first and mount that device.
+_loop=$(/bin/losetup -f --show /iso/boot/rootfs.squashfs) || {
+    echo "live: cannot attach /boot/rootfs.squashfs to a loop device" >&2
+    exec /bin/sh
+}
+mount -t squashfs -o ro "${_loop}" /squash || {
+    echo "live: cannot mount /boot/rootfs.squashfs" >&2
+    exec /bin/sh
+}
+
+# tmpfs upper layer keeps the live system writable without touching the ISO.
+mount -t tmpfs -o mode=0755 tmpfs /overlay 2>/dev/null || true
+mkdir -p /overlay/upper /overlay/work
+# ubase mount stops option parsing at the first operand, so keep -o before
+# the source and target.
+if ! mount -t overlay \
+    -o lowerdir=/squash,upperdir=/overlay/upper,workdir=/overlay/work \
+    overlay /newroot; then
+    echo "live: overlayfs unavailable, using a read-only root" >&2
+    mount -t squashfs -o ro "${_loop}" /newroot
+fi
+
+# Hand the existing devtmpfs/proc/sys mounts to the new root.  If a move
+# fails, rc.init mounts fresh instances anyway.
+mount -M /dev /newroot/dev 2>/dev/null || true
+mount -M /proc /newroot/proc 2>/dev/null || true
+mount -M /sys /newroot/sys 2>/dev/null || true
+
+# chroot instead of switch_root: the overlay keeps the SquashFS and tmpfs
+# lower/upper mounts referenced through the old root, so deleting the old
+# root would break the live filesystem.  The initramfs itself is tiny.
+# /sbin/init is an execline script that execs s6-linux-init from /usr/bin,
+# so its environment needs the full system PATH.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+exec chroot /newroot /sbin/init

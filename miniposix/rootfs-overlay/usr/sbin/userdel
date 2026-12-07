@@ -1,0 +1,113 @@
+#!/bin/sh
+# userdel - remove a user account (POSIX sh implementation for Miniposix)
+#
+# Supported options:
+#   -r            remove the user's home directory as well
+set -eu
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+PASSWD=/etc/passwd
+GROUP=/etc/group
+SHADOW=/etc/shadow
+
+usage() {
+    printf 'usage: userdel [-r] name\n' >&2
+    exit 2
+}
+
+die() {
+    printf 'userdel: %s\n' "$*" >&2
+    exit 1
+}
+
+remove_home=0
+while getopts 'r' _opt; do
+    case "${_opt}" in
+        r) remove_home=1 ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+[ "$#" -eq 1 ] || usage
+name=$1
+
+[ "${name}" != "root" ] || die "refusing to delete root"
+[ -r "${PASSWD}" ] || die "cannot read ${PASSWD}"
+
+entry=$(awk -F: -v n="${name}" '$1 == n { print $0; exit }' "${PASSWD}")
+[ -n "${entry}" ] || die "user does not exist: ${name}"
+
+uid=$(printf '%s\n' "${entry}" | awk -F: '{ print $3 }')
+gid=$(printf '%s\n' "${entry}" | awk -F: '{ print $4 }')
+home=$(printf '%s\n' "${entry}" | awk -F: '{ print $6 }')
+
+tmp_passwd="${PASSWD}.userdel.$$"
+tmp_group="${GROUP}.userdel.$$"
+tmp_shadow="${SHADOW}.userdel.$$"
+cleanup() {
+    rm -f "${tmp_passwd}" "${tmp_group}" "${tmp_shadow}" "${tmp_group}.new"
+}
+trap cleanup 0 1 2 15
+
+awk -F: -v OFS=: -v n="${name}" '$1 != n' "${PASSWD}" > "${tmp_passwd}"
+chmod 0644 "${tmp_passwd}"
+
+if [ -f "${SHADOW}" ]; then
+    awk -F: -v OFS=: -v n="${name}" '$1 != n' "${SHADOW}" > "${tmp_shadow}"
+    chmod 0600 "${tmp_shadow}"
+fi
+
+# Remove the user from supplementary group member lists. The user's private
+# group (same name and GID) is deleted only when it is empty and no other
+# account uses it as its primary group.
+if [ -r "${GROUP}" ]; then
+    awk -F: -v OFS=: -v n="${name}" -v gid="${gid}" '
+        FILENAME == ARGV[1] {
+            if ($1 != n && $4 == gid)
+                primary_used = 1
+            next
+        }
+        {
+            if ($4 != "") {
+                count = split($4, members, ",")
+                out = ""
+                for (i = 1; i <= count; i++) {
+                    if (members[i] == n)
+                        continue
+                    out = (out == "") ? members[i] : out "," members[i]
+                }
+                $4 = out
+            }
+            if ($1 == n && $3 == gid && !primary_used && $4 == "")
+                next
+            print
+        }
+    ' "${PASSWD}" "${GROUP}" > "${tmp_group}"
+    chmod 0644 "${tmp_group}"
+fi
+
+mv "${tmp_passwd}" "${PASSWD}"
+if [ -f "${SHADOW}" ]; then
+    mv "${tmp_shadow}" "${SHADOW}"
+fi
+if [ -r "${GROUP}" ]; then
+    mv "${tmp_group}" "${GROUP}"
+fi
+
+if [ "${remove_home}" -eq 1 ]; then
+    case "${home}" in
+        ""|"/"|"/root"|"/nonexistent")
+            die "refusing to remove unsafe home path: ${home}"
+            ;;
+    esac
+    if [ -d "${home}" ]; then
+        rm -rf "${home}"
+    fi
+fi
+
+trap - 0 1 2 15
+printf 'userdel: removed user %s (uid=%s)\n' "${name}" "${uid}"

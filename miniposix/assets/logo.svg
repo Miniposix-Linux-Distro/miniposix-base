@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Буква μ (мю) на прозрачном фоне -->
+  <path d="M 196 356 L 196 156 M 196 264 C 196 316 300 316 300 248 L 300 156 M 300 248 C 300 296 328 308 364 308" 
+        fill="none" stroke="#38BDF8" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

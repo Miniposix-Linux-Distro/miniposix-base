@@ -1,2 +1,27 @@
 #!/bin/sh
-exec /usr/bin/getty 38400 tty1
+# getty-tty1 - virtual console login, supervised by s6
+if command -v stty >/dev/null 2>&1; then
+    stty sane < /dev/tty1 2>/dev/null || true
+fi
+# Let fbsplash clear the framebuffer before the login prompt is printed;
+# otherwise the final screen clear would erase the prompt.
+_i=0
+while [ "${_i}" -lt 5 ] && \
+    { [ -p /run/splash.fifo ] || [ -p /dev/splash.fifo ]; }; do
+    sleep 1
+    _i=$((_i + 1))
+done
+# fbsplash writes directly to /dev/fb0 via mmap and bypasses fbcon. After it
+# clears the screen, force fbcon to redraw the text console and restore the
+# cursor so the login prompt is actually visible.
+printf '\033[?25h\033[H\033[2J' > /dev/tty1 2>/dev/null || true
+# The Live ISO carries the "live" marker on the kernel command line. ubase
+# getty has no -a option, but su runs as uid 0 without prompting for a
+# password, so this gives a real login shell with a proper environment.
+_cmdline=" $(cat /proc/cmdline 2>/dev/null || true) "
+case "${_cmdline}" in
+    *" live "*)
+        exec /usr/bin/getty /dev/tty1 linux /usr/bin/su -l root
+        ;;
+esac
+exec /usr/bin/getty /dev/tty1

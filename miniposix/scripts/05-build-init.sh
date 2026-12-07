@@ -10,24 +10,24 @@ setup_cross_env
 
 require_cmd make git
 
-: "${SKALIBS_VERSION:=2.14.5.0}"
+: "${SKALIBS_VERSION:=2.16.0.0}"
 : "${SKALIBS_URL:=https://skarnet.org/software/skalibs/skalibs-${SKALIBS_VERSION}.tar.gz}"
-: "${SKALIBS_SHA256:=d8d9ec756b112ab6d4a9896ba0f53aca92559bc90aeaccd53ed8177e6e159764}"
-: "${EXECLINE_VERSION:=2.9.8.0}"
+: "${SKALIBS_SHA256:=90a3deda94a40d7d6a4495fe6feaf91c0185e0428d59cbd150a1a468741269aa}"
+: "${EXECLINE_VERSION:=2.10.0.0}"
 : "${EXECLINE_URL:=https://skarnet.org/software/execline/execline-${EXECLINE_VERSION}.tar.gz}"
-: "${EXECLINE_SHA256:=d05e0b75cc21841692119c7a7838163acd7f05318bd69e779068266daa7ce91f}"
-: "${S6_VERSION:=2.14.0.0}"
+: "${EXECLINE_SHA256:=561be2ce578604644e2263a889bbdf4736e7980401ee88556a7f9017c166dbab}"
+: "${S6_VERSION:=2.15.1.1}"
 : "${S6_URL:=https://skarnet.org/software/s6/s6-${S6_VERSION}.tar.gz}"
-: "${S6_SHA256:=586bf8474d852655b89f1144c3d95461a1cee77f016dae6e75a3328b8a2f5df6}"
-: "${S6_LINUX_INIT_VERSION:=1.2.0.0}"
+: "${S6_SHA256:=62080839eb5b04d51efd4ef6e7b43e29b5d0576efce9eb319ace32ea90c05931}"
+: "${S6_LINUX_INIT_VERSION:=1.2.0.2}"
 : "${S6_LINUX_INIT_URL:=https://skarnet.org/software/s6-linux-init/s6-linux-init-${S6_LINUX_INIT_VERSION}.tar.gz}"
-: "${S6_LINUX_INIT_SHA256:=f367089831c6948fdebe8996da484ab8fd1485c95e93c1e5b037b887118de9d9}"
+: "${S6_LINUX_INIT_SHA256:=6fad014da162c0c81924197c57d16e1a75c133b34a20e423431a1b741e907b1d}"
 : "${MDEVD_VERSION:=0.1.8.2}"
 : "${MDEVD_URL:=https://skarnet.org/software/mdevd/mdevd-${MDEVD_VERSION}.tar.gz}"
 : "${MDEVD_SHA256:=ce1ae0149b6a57a34f608218fd6181aa6aa68135cac2f4d931b5b417b072e244}"
- : "${S6_RC_VERSION:=0.5.6.0}"
+ : "${S6_RC_VERSION:=0.8.0.2}"
 : "${S6_RC_URL:=https://skarnet.org/software/s6-rc/s6-rc-${S6_RC_VERSION}.tar.gz}"
-: "${S6_RC_SHA256:=81277f6805e8d999ad295bf9140a909943b687ffcfb5aa3c4efd84b1a574586e}"
+: "${S6_RC_SHA256:=2fc0fcfe1e74b404b132a978eb316668c8bcdbc1104b3b0fe702a3d2d76caef5}"
 
 
 ensure_dir "${ROOTFS}/usr"
@@ -60,9 +60,15 @@ build_skalibs() {
             --with-sysdep-devurandom=yes \
             --with-sysdep-posixspawnearlyreturn=no \
             --with-sysdep-procselfexe=/proc/self/exe \
+            --with-sysdep-selectinfinite=yes \
             CC="${CC}" \
             >"${LOG_DIR}/skalibs-configure.log" 2>&1
         run_log skalibs-build make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+        # skalibs installs headers through timestamped make rules. The files in
+        # a release tarball carry their upstream mtimes, which are older than
+        # headers installed by a previous build, so make would keep the stale
+        # ones and the next component would compile against the old API.
+        rm -rf "${ROOTFS}/usr/include/skalibs"
         run_log skalibs-install make DESTDIR="${ROOTFS}" install
     )
 }
@@ -127,6 +133,9 @@ build_s6() {
             CC="${CC}" \
             >"${LOG_DIR}/s6-configure.log" 2>&1
         run_log s6-build make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+        # Same timestamped-header issue as skalibs: s6-rc compiles against the
+        # s6 headers, so stale ones make the build fail on a new enum value.
+        rm -rf "${ROOTFS}/usr/include/s6"
         run_log s6-install make DESTDIR="${ROOTFS}" install
     )
 }

@@ -1,0 +1,75 @@
+name: core-update
+
+# Keeps the system-critical components current without manual edits: checks the
+# upstream release feeds, bumps the pins and SHA256 values in the build scripts
+# (and the versioned paths in packages/*/build), lints, and opens a pull
+# request. Only components marked "auto" are bumped; kernel, musl, limine and
+# posixtestsuite carry local patches and are reported instead.
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: core-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Check upstream versions
+        run: sh scripts/core-components.sh check
+
+      - name: Update auto components
+        run: sh scripts/core-components.sh update
+
+      - name: Regenerate the catalogue
+        run: sh scripts/core-components.sh catalog >core/components.tsv
+
+      - name: Lint
+        run: make lint
+
+      - name: Detect changes
+        id: diff
+        run: |
+          if git diff --quiet; then
+            echo changed=no >>"$GITHUB_OUTPUT"
+          else
+            echo changed=yes >>"$GITHUB_OUTPUT"
+            git diff --stat >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Open pull request
+        if: steps.diff.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "miniposix core bot"
+          git config user.email "core-bot@users.noreply.github.com"
+          branch="core/update-$(date -u +%Y%m%d)"
+          git checkout -b "$branch"
+          git add -A
+          git commit -m "core: update pinned components"
+          git push origin "$branch"
+          gh pr create \
+            --title "core: update pinned components" \
+            --body "Automated update of the components in \`core/components.tsv\`.
+          Kernel, musl, limine and posixtestsuite are reported but not bumped: they
+          carry local patches and need a coordinated change.
+
+          \`make lint\` passed. A full rebuild (\`make\`) is the real check; run it
+          before merging." \
+            --base "${GITHUB_REF_NAME:-main}" \
+            --head "$branch"

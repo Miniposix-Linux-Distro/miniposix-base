@@ -9,9 +9,9 @@ ISO := $(BUILD_DIR)/miniposix-x86_64.iso
 
 SHELL := /bin/sh
 
-.PHONY: all clean kernel userland iso test toolchain libc init network crypto rootfs image prepare lint
+.PHONY: all clean kernel userland iso test toolchain libc init network crypto packages native rootfs image prepare lint
 
-all: prepare toolchain kernel libc userland init network crypto rootfs image
+all: prepare toolchain kernel libc userland init network crypto native rootfs image
 
 prepare:
 	$(SHELL) $(ROOT)/scripts/00-prepare-host.sh
@@ -37,7 +37,13 @@ network: libc
 crypto: libc
 	$(SHELL) $(ROOT)/scripts/07-build-crypto.sh
 
-rootfs: userland init network crypto
+packages: crypto
+	$(SHELL) $(ROOT)/scripts/10-build-packages.sh
+
+native: libc
+	$(SHELL) $(ROOT)/scripts/11-build-native-toolchain.sh
+
+rootfs: kernel userland init network crypto packages native
 	$(SHELL) $(ROOT)/scripts/08-populate-rootfs.sh
 
 image: kernel rootfs
@@ -49,7 +55,7 @@ test:
 	$(SHELL) $(ROOT)/tests/qemu-run.sh $(ISO)
 
 lint:
-	shellcheck -s sh $(ROOT)/scripts/*.sh $(ROOT)/scripts/pkg $(ROOT)/packages/*/build $(ROOT)/rootfs-overlay/usr/bin/pkg $(ROOT)/rootfs-overlay/etc/s6-linux-init/skel/* $(ROOT)/rootfs-overlay/etc/s6-rc/*/run
+	shellcheck -s sh $(ROOT)/scripts/*.sh $(ROOT)/scripts/pkg $(ROOT)/packages/*/build $(ROOT)/rootfs-overlay/usr/bin/pkg $(ROOT)/rootfs-overlay/usr/sbin/miniposix-install $(ROOT)/rootfs-overlay/usr/sbin/useradd $(ROOT)/rootfs-overlay/usr/sbin/userdel $(ROOT)/rootfs-overlay/etc/s6-linux-init/skel/* $(ROOT)/rootfs-overlay/etc/s6-rc/*/run $(ROOT)/rootfs-overlay/etc/s6-rc/*/finish $(ROOT)/rootfs-overlay/etc/s6-rc/*/up $(ROOT)/rootfs-overlay/etc/s6-rc/*/up.sh $(ROOT)/tools/initramfs/init $(ROOT)/tests/*.sh
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -1,0 +1,7 @@
+getty-tty1
+getty-ttyS0
+mdevd
+mdevd-coldplug
+devperms
+sdhcp
+splash-done

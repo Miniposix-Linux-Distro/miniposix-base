@@ -10,13 +10,13 @@ setup_cross_env
 
 : "${SBASE_REF:=master}"
 : "${UBASE_REF:=master}"
-: "${DASH_VERSION:=0.5.12}"
+: "${DASH_VERSION:=0.5.13.6}"
 : "${DASH_URL:=http://gondor.apana.org.au/~herbert/dash/files/dash-${DASH_VERSION}.tar.gz}"
-: "${DASH_SHA256:=6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a}"
+: "${DASH_SHA256:=26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1}"
 : "${NAWK_COMMIT:=72e9b56caddb4a6f8d1405315a5183c26b8650a4}"
-: "${LIBARCHIVE_VERSION:=3.7.7}"
+: "${LIBARCHIVE_VERSION:=3.8.11}"
 : "${LIBARCHIVE_URL:=https://www.libarchive.org/downloads/libarchive-${LIBARCHIVE_VERSION}.tar.xz}"
-: "${LIBARCHIVE_SHA256:=879acd83c3399c7caaee73fe5f7418e06087ab2aaf40af3e99b9e29beb29faee}"
+: "${LIBARCHIVE_SHA256:=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2}"
 
 require_cmd git make file
 
@@ -46,6 +46,10 @@ build_ubase() {
     _marker="${ROOTFS}/usr/bin/.ubase-${UBASE_REF}"
     [ -f "${_marker}" ] && { log "ubase already built"; return 0; }
     git_clone_pin "https://git.suckless.org/ubase" "${_dir}" "${UBASE_REF}"
+    # ubase's mkswap sizes the device with stat(), which reports 0 for block
+    # devices. patches/ubase adds the BLKGETSIZE64 fallback that the installer
+    # needs to create a swap partition.
+    apply_patches "${_dir}" "${ROOT}/patches/ubase"
     log "Building ubase"
     (
         cd "${_dir}"
@@ -176,8 +180,19 @@ build_libarchive() {
     clean_dir "${_build}"
     ensure_dir "${_build}"
     log "Building libarchive (bsdtar/bsdcpio)"
+    # Optional compressors become available when 10-build-packages.sh has
+    # installed them into the rootfs. libarchive only understands boolean
+    # --with-*/--without-* switches and finds the libraries through
+    # CPPFLAGS/LDFLAGS, so point it at the staged rootfs explicitly. Disable
+    # a codec only when its header is really missing, never fall back to a
+    # host library.
+    _without_compress=""
+    [ -f "${ROOTFS}/usr/include/zlib.h" ] || _without_compress="${_without_compress} --without-zlib"
+    [ -f "${ROOTFS}/usr/include/lzma.h" ] || _without_compress="${_without_compress} --without-lzma"
+    [ -f "${ROOTFS}/usr/include/zstd.h" ] || _without_compress="${_without_compress} --without-zstd"
     (
         cd "${_build}"
+        # shellcheck disable=SC2086
         "${_dir}/configure" \
             --host="${TARGET}" \
             --prefix=/usr \
@@ -187,12 +202,25 @@ build_libarchive() {
             --without-nettle \
             --without-openssl \
             --without-expat \
-            CC="${CC} -static" CFLAGS="-Os -pipe" LDFLAGS="-static" \
+            ${_without_compress} \
+            CC="${CC} -static" CFLAGS="-Os -pipe" \
+            CPPFLAGS="-I${ROOTFS}/usr/include" \
+            LDFLAGS="-static -L${ROOTFS}/usr/lib" \
             >"${LOG_DIR}/libarchive-configure.log" 2>&1
-        run_log libarchive-build make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" LDFLAGS="-all-static"
+        run_log libarchive-build make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" \
+            LDFLAGS="-all-static -L${ROOTFS}/usr/lib"
         run_log libarchive-install make DESTDIR="${ROOTFS}" install
     )
     [ -x "${ROOTFS}/usr/bin/bsdtar" ] || die "bsdtar not installed"
+
+    # sbase's tar cannot decompress gzip/xz/zstd streams. bsdtar handles all
+    # of them (zlib/liblzma/libzstd are linked in by 10-build-packages.sh),
+    # so it becomes the system tar, including for /bin-only PATHs.
+    rm -f "${ROOTFS}/usr/bin/tar"
+    ln -sf bsdtar "${ROOTFS}/usr/bin/tar"
+    ensure_dir "${ROOTFS}/bin"
+    rm -f "${ROOTFS}/bin/tar"
+    ln -sf ../usr/bin/bsdtar "${ROOTFS}/bin/tar"
 }
 
 build_sbase

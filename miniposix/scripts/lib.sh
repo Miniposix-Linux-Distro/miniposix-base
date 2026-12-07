@@ -197,7 +197,7 @@ setup_cross_env() {
 assert_static() {
     _bin=$1
     [ -f "${_bin}" ] || die "Binary not found: ${_bin}"
-    if file "${_bin}" | grep -q 'statically linked'; then
+    if file -L "${_bin}" | grep -q 'statically linked'; then
         log "Static OK: ${_bin}"
         return 0
     fi

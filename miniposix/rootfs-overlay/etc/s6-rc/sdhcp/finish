@@ -1,0 +1,4 @@
+#!/bin/sh
+# Give s6-supervise a moment before retrying DHCP if the interface is not
+# ready yet (for example when the link is still coming up).
+sleep 1

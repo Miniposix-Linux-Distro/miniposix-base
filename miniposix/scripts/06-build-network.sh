@@ -10,9 +10,9 @@ setup_cross_env
 require_cmd git make
 
 : "${SDHCP_COMMIT:=5f9956c8706215f8b8887c0beb77ed7d1810ec7a}"
-: "${IPROUTE2_VERSION:=6.12.0}"
+: "${IPROUTE2_VERSION:=7.3.0}"
 : "${IPROUTE2_URL:=https://www.kernel.org/pub/linux/utils/net/iproute2/iproute2-${IPROUTE2_VERSION}.tar.xz}"
-: "${IPROUTE2_SHA256:=bbd141ef7b5d0127cc2152843ba61f274dc32814fa3e0f13e7d07a080bef53d9}"
+: "${IPROUTE2_SHA256:=5c1789d290bba048a6135ed1ab81b0402dd0fb528d1f1421765c42b1fc3d6289}"
 
 build_sdhcp() {
     _dir="${SRC_DIR}/sdhcp"

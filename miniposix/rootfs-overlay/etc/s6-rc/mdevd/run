@@ -1,2 +1,6 @@
 #!/bin/sh
-exec /usr/bin/mdevd -f /etc/mdevd.conf -D 3
+# mdevd - device manager
+if [ -f /etc/mdevd.conf ]; then
+    exec /usr/bin/mdevd -f /etc/mdevd.conf -D 3
+fi
+exec /usr/bin/mdevd -D 3

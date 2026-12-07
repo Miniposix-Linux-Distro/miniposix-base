@@ -9,6 +9,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 : "${MUSL_CROSS_MAKE_REPO:=https://github.com/richfelker/musl-cross-make.git}"
 : "${MUSL_CROSS_MAKE_COMMIT:=5e8042e63de29f8473fc3b0b831a587ba284e1a8}"
 : "${TARGET:=x86_64-linux-musl}"
+: "${MUSL_VERSION:=1.2.6}"
 
 MCM_DIR="${SRC_DIR}/musl-cross-make"
 MARKER="${TOOLCHAIN_DIR}/.built-${TARGET}"
@@ -33,6 +34,19 @@ if grep -q '^OUTPUT' "${MCM_DIR}/config.mak"; then
     mv "${tmp}" "${MCM_DIR}/config.mak"
 else
     printf 'OUTPUT = %s\n' "${TOOLCHAIN_DIR}" >> "${MCM_DIR}/config.mak"
+fi
+
+# musl-cross-make applies patches from patches/<source> while it extracts
+# each source tree. Install our musl patches so the toolchain libc matches
+# the libc that 03-build-libc.sh installs into the target rootfs.
+MUSL_PATCH_SRC="${ROOT}/patches/musl"
+if [ -d "${MUSL_PATCH_SRC}" ]; then
+    log "Installing musl patches for musl-cross-make"
+    ensure_dir "${MCM_DIR}/patches/musl-${MUSL_VERSION}"
+    for _p in "${MUSL_PATCH_SRC}"/*.patch; do
+        [ -f "${_p}" ] || continue
+        cp "${_p}" "${MCM_DIR}/patches/musl-${MUSL_VERSION}/"
+    done
 fi
 
 log "Building cross toolchain (this may take a while)"

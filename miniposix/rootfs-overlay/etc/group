@@ -1,3 +1,4 @@
 root:x:0:
 tty:x:5:
+wheel:x:10:
 dialout:x:20:

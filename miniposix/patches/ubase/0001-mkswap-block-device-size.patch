@@ -1,0 +1,30 @@
+--- a/mkswap.c
++++ b/mkswap.c
+@@ -1,5 +1,10 @@
+ /* See LICENSE file for copyright and license details. */
+ #include <sys/stat.h>
++#ifdef __linux__
++#include <sys/ioctl.h>
++#include <linux/fs.h>
++#include <stdint.h>
++#endif
+ 
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -61,6 +66,16 @@
+ 	if (fstat(fd, &sb) < 0)
+ 		eprintf("stat %s:", argv[0]);
+ 
++#ifdef __linux__
++	/* stat() reports st_size 0 for block devices; ask the driver. */
++	if (sb.st_size == 0) {
++		uint64_t bytes;
++
++		if (ioctl(fd, BLKGETSIZE64, &bytes) == 0)
++			sb.st_size = (off_t)bytes;
++	}
++#endif
++
+ 	buf = ecalloc(1, pagesize);
+ 
+ 	pages = sb.st_size / pagesize;

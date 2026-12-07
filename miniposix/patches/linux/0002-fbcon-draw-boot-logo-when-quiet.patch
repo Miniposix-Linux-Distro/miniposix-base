@@ -1,0 +1,16 @@
+--- a/drivers/video/fbdev/core/fbcon.c
++++ b/drivers/video/fbdev/core/fbcon.c
+@@ -1032,8 +1032,11 @@
+ 
+ 	info = fbcon_info_from_console(vc->vc_num);
+ 
+-	if (logo_shown < 0 && console_loglevel <= CONSOLE_LOGLEVEL_QUIET)
+-		logo_shown = FBCON_LOGO_DONTSHOW;
++	/*
++	 * Do not suppress the boot logo just because the kernel was booted
++	 * quietly: on this system the logo is the only thing on screen until
++	 * the initramfs has been unpacked.
++	 */
+ 
+ 	if (vc != svc || logo_shown == FBCON_LOGO_DONTSHOW ||
+ 	    (info->fix.type == FB_TYPE_TEXT))

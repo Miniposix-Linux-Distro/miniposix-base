@@ -1,42 +1,108 @@
 #!/bin/sh
 # Minimal early rc.init for s6-linux-init-maker -f skel
-# Mount virtual filesystems and start basic services
+# Mount virtual filesystems and hand service supervision to s6-rc.
 set -eu
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
+# The splash daemon is normally started by the initramfs /init. On an
+# installed system /init is not used, so start it here when devtmpfs has no
+# splash FIFO. Progress writes are non-blocking and never delay boot.
+splash_progress() {
+    [ -x /sbin/fbsplash ] || return 0
+    /sbin/fbsplash --set "$1" >/dev/null 2>&1
+}
+
 mount -t proc proc /proc || true
 mount -t sysfs sysfs /sys || true
 mount -t devtmpfs devtmpfs /dev || true
-mount -t tmpfs tmpfs /run || true
-mount -t tmpfs tmpfs /tmp || true
+# devtmpfs exposes nodes as 0600 until userspace fixes them. mdevd applies
+# /etc/mdev.conf on coldplug; this loop covers the nodes that already exist
+# before mdevd-coldplug runs, so tools such as git can open /dev/null.
+for _node in null zero full random urandom tty ptmx; do
+    [ -e "/dev/${_node}" ] || continue
+    chmod 0666 "/dev/${_node}" 2>/dev/null || true
+done
+# s6-linux-init already mounted a tmpfs on /run and copied run-image there.
+# Remounting it here would hide /run/service from runleveld.
+# tmpfs defaults to 0755, which would leave /tmp unwritable for regular
+# users; mount it with the modes /etc/fstab documents.
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp || true
+
+# Recreate the /run symlink after s6-linux-init replaced the initial /run
+# tmpfs. The FIFO target itself lives on devtmpfs so the daemon keeps its
+# descriptor; without this, progress writes after the remount go nowhere.
+# /init leaves /dev/splash.init when it has already handled the splash (the
+# live image); an installed system has no such marker and starts the daemon
+# here.
+_need_splash=0
+if [ ! -e /dev/splash.init ] && [ -x /sbin/fbsplash ] && \
+    [ ! -p /dev/splash.fifo ]; then
+    mkfifo -m 0600 /dev/splash.fifo 2>/dev/null || true
+    _need_splash=1
+fi
+# Only publish the /run name while the FIFO really exists. If the daemon
+# found no framebuffer, this avoids an early getty waiting on a stale link.
+if [ -p /dev/splash.fifo ]; then
+    rm -f /run/splash.fifo
+    ln -s /dev/splash.fifo /run/splash.fifo 2>/dev/null || true
+fi
+if [ "${_need_splash}" -eq 1 ] && [ -x /sbin/fbsplash ]; then
+    /sbin/fbsplash </dev/null >/dev/null 2>&1 &
+fi
+
 mkdir -p /run/service /run/resolv.conf.d /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts || true
-mount -t tmpfs tmpfs /dev/shm || true
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm || true
+: > /var/run/utmp || true
+
+# Activate swap partitions listed in /etc/fstab. No-op on the live image.
+swapon -a 2>/dev/null || true
 
 # hostname
 [ -f /etc/hostname ] && hostname "$(cat /etc/hostname)" || true
-
-# mdevd coldplug / device manager (best effort)
-if command -v mdevd >/dev/null 2>&1; then
-    mdevd -D 3 &
-    mdevd-coldplug || true
-fi
 
 # networking: bring up loopback
 if command -v ip >/dev/null 2>&1; then
     ip link set lo up || true
 fi
 
-# start DHCP in background on eth0 if present
+splash_progress 25
+
+# s6-linux-init has already started s6-svscan on /run/service. Load the
+# compiled s6-rc database and switch to the default bundle: this supervises
+# getty (restarting it after logout or a failed login), mdevd and DHCP.
+if command -v s6-rc-init >/dev/null 2>&1 && [ -d /etc/s6-rc/compiled ]; then
+    # s6-rc's compiled-in defaults are prefix-relative
+    # (/usr/etc/s6-rc/compiled/current), while s6-rc-compile writes the
+    # database to /etc/s6-rc/compiled. Pass both directories explicitly so the
+    # path does not depend on how s6-rc was configured.
+    if s6-rc-init -c /etc/s6-rc/compiled -l /run/s6-rc /run/service; then
+        exec /etc/s6-linux-init/current/scripts/runlevel default
+    fi
+fi
+
+# Fallback used only when s6-rc is unavailable: start the essentials directly.
+# This path cannot restart getty, but keeps the system reachable for recovery.
+if command -v mdevd >/dev/null 2>&1; then
+    # -D 3 asks mdevd to report readiness on fd 3; the fallback has no
+    # supervisor, so give it a real descriptor instead of a closed one.
+    mdevd -D 3 3>/dev/null &
+    mdevd-coldplug || true
+fi
+
 if command -v sdhcp >/dev/null 2>&1; then
     sdhcp eth0 >/run/sdhcp.eth0.log 2>&1 &
 fi
 
-# bring up getty on ttyS0 for serial console
+splash_progress 100
+
 if command -v getty >/dev/null 2>&1; then
-    getty 115200 ttyS0 &
+    if command -v stty >/dev/null 2>&1; then
+        stty sane < /dev/ttyS0 2>/dev/null || true
+    fi
+    getty /dev/ttyS0 &
 elif command -v agetty >/dev/null 2>&1; then
     agetty -L 115200 ttyS0 vt100 &
 fi

@@ -34,6 +34,19 @@ if [ ! -d "${KERNEL_SRC}" ]; then
     extract_tar "${KERNEL_TAR}" "${SRC_DIR}"
 fi
 
+# The kernel can draw the boot logo as soon as fbcon is initialised, which is
+# before the initramfs is unpacked.  The initramfs here is the whole rootfs,
+# so waiting for /sbin/fbsplash would leave the screen black for many seconds.
+# Generate the same logo fbsplash uses and place it at the same height.
+apply_patches "${KERNEL_SRC}" "${ROOT}/patches/linux"
+SPLASH_LOGO="${SPLASH_LOGO:-${ROOT}/assets/logo.png}"
+[ -f "${SPLASH_LOGO}" ] || die "Splash logo not found: ${SPLASH_LOGO}"
+require_cmd python3
+log "Generating kernel boot logo: ${SPLASH_LOGO}"
+python3 "${ROOT}/tools/fbsplash/mksplash-logo.py" \
+    "${SPLASH_LOGO}" \
+    "${KERNEL_SRC}/drivers/video/logo/logo_linux_clut224.ppm" 200
+
 ensure_dir "${KERNEL_BUILD}" "${BOOT_DIR}" "${ROOTFS}/usr"
 
 log "Configuring kernel"
@@ -47,6 +60,28 @@ else
     cat "${ROOT}/config/kernel/x86_64_defconfig" >> "${KERNEL_BUILD}/.config"
 fi
 run_log kernel-olddefconfig make -C "${KERNEL_SRC}" O="${KERNEL_BUILD}" ARCH=x86_64 CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
+
+# olddefconfig silently drops fragment options whose dependencies are not
+# satisfied (a defconfig without USB/FB support made the kernel unbootable on
+# real hardware while still producing a valid ISO). Fail loudly instead of
+# shipping a kernel that lost the storage, USB or console drivers.
+for _opt in \
+    CONFIG_DEVTMPFS CONFIG_TMPFS CONFIG_UNIX98_PTYS \
+    CONFIG_ATA CONFIG_SATA_AHCI CONFIG_BLK_DEV_NVME CONFIG_BLK_DEV_SD \
+    CONFIG_EXT4_FS CONFIG_VFAT_FS CONFIG_EFI_PARTITION \
+    CONFIG_ISO9660_FS CONFIG_SQUASHFS CONFIG_SQUASHFS_ZSTD CONFIG_OVERLAY_FS \
+    CONFIG_BLK_DEV_LOOP \
+    CONFIG_USB CONFIG_USB_STORAGE CONFIG_USB_HID CONFIG_INPUT_EVDEV \
+    CONFIG_E1000E CONFIG_R8169 CONFIG_VIRTIO_BLK CONFIG_VIRTIO_NET \
+    CONFIG_FB CONFIG_FB_EFI CONFIG_FB_SIMPLE CONFIG_FRAMEBUFFER_CONSOLE \
+    CONFIG_LOGO CONFIG_LOGO_LINUX_CLUT224 \
+    CONFIG_SERIAL_8250_CONSOLE CONFIG_BLK_DEV_INITRD \
+    CONFIG_FUSE_FS CONFIG_CUSE CONFIG_VIRTIO_FS \
+    CONFIG_UIO CONFIG_UIO_PDRV_GENIRQ CONFIG_UIO_DMEM_GENIRQ \
+    CONFIG_UIO_PCI_GENERIC; do
+    grep -q "^${_opt}=y" "${KERNEL_BUILD}/.config" || \
+        die "kernel config lost required option ${_opt}; check config/kernel/x86_64_defconfig"
+done
 
 log "Building kernel bzImage"
 run_log kernel-build make -C "${KERNEL_SRC}" O="${KERNEL_BUILD}" ARCH=x86_64 CROSS_COMPILE="${CROSS_COMPILE}" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" bzImage

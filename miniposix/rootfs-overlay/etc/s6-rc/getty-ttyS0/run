@@ -1,2 +1,22 @@
 #!/bin/sh
-exec /usr/bin/getty 115200 ttyS0
+# getty-ttyS0 - serial console login, supervised by s6
+# A previous login may leave the line in raw or no-echo mode. Reset it before
+# handing the tty to getty; getty itself acquires the controlling terminal.
+if command -v stty >/dev/null 2>&1; then
+    stty sane < /dev/ttyS0 2>/dev/null || true
+fi
+# Do not print the serial login prompt through the splash's final clear.
+_i=0
+while [ "${_i}" -lt 5 ] && \
+    { [ -p /run/splash.fifo ] || [ -p /dev/splash.fifo ]; }; do
+    sleep 1
+    _i=$((_i + 1))
+done
+# Passwordless root autologin only on the Live ISO (see getty-tty1).
+_cmdline=" $(cat /proc/cmdline 2>/dev/null || true) "
+case "${_cmdline}" in
+    *" live "*)
+        exec /usr/bin/getty /dev/ttyS0 linux /usr/bin/su -l root
+        ;;
+esac
+exec /usr/bin/getty /dev/ttyS0

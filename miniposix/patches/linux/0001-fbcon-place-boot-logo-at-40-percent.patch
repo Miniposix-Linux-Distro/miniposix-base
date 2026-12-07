@@ -1,0 +1,13 @@
+--- a/drivers/video/fbdev/core/fb_logo.c
++++ b/drivers/video/fbdev/core/fb_logo.c
+@@ -334,7 +334,9 @@
+ 		while (n && (n * (logo->width + 8) - 8 > xres))
+ 			--n;
+ 		image.dx = (xres - (n * (logo->width + 8) - 8)) / 2;
+-		image.dy = y ?: (yres - logo->height) / 2;
++		/* Match fbsplash: place the logo at 40% of screen height. */
++		image.dy = y ?: ((yres * 2 / 5) > (int)(logo->height / 2) ?
++				 (yres * 2 / 5) - (int)(logo->height / 2) : 0);
+ 	} else {
+ 		image.dx = 0;
+ 		image.dy = y;

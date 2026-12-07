@@ -1,0 +1,192 @@
+#!/bin/sh
+# useradd - add a user account (POSIX sh implementation for Miniposix)
+#
+# Supported options:
+#   -m            create the home directory (and copy /etc/skel if present)
+#   -r            create a system account in the 100..999 range
+#   -s SHELL      login shell (default: /bin/sh)
+#   -G GROUPS     comma-separated list of supplementary groups
+set -eu
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+PASSWD=/etc/passwd
+GROUP=/etc/group
+SHADOW=/etc/shadow
+
+usage() {
+    printf 'usage: useradd [-m] [-r] [-s shell] [-G groups] name\n' >&2
+    exit 2
+}
+
+die() {
+    printf 'useradd: %s\n' "$*" >&2
+    exit 1
+}
+
+make_home=0
+system_account=0
+login_shell=/bin/sh
+supp_groups=
+
+while getopts 'mrs:G:' _opt; do
+    case "${_opt}" in
+        m) make_home=1 ;;
+        r) system_account=1 ;;
+        s) login_shell=${OPTARG} ;;
+        G) supp_groups=${OPTARG} ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+[ "$#" -eq 1 ] || usage
+name=$1
+
+printf '%s\n' "${name}" | grep -Eq '^[a-z_][a-z0-9_-]*$' || \
+    die "invalid user name: ${name}"
+[ "${name}" != "root" ] || die "user root already exists"
+
+[ -r "${PASSWD}" ] || die "cannot read ${PASSWD}"
+[ -r "${GROUP}" ] || die "cannot read ${GROUP}"
+
+if awk -F: -v n="${name}" '$1 == n { found = 1 } END { exit !found }' "${PASSWD}"; then
+    die "user ${name} already exists"
+fi
+
+if [ "${system_account}" -eq 1 ]; then
+    uid_min=100
+    uid_max=999
+else
+    uid_min=1000
+    uid_max=60000
+fi
+
+# Pick the first unused UID in the requested range.
+uid=${uid_min}
+while awk -F: -v u="${uid}" '$3 == u { found = 1 } END { exit !found }' "${PASSWD}"; do
+    uid=$((uid + 1))
+    [ "${uid}" -le "${uid_max}" ] || die "no free UID in ${uid_min}..${uid_max}"
+done
+
+# Use an existing group with the same name, or create one. The primary GID is
+# normally equal to the new UID, but any unused GID in range is acceptable.
+gid=
+if awk -F: -v n="${name}" '$1 == n { found = 1 } END { exit !found }' "${GROUP}"; then
+    gid=$(awk -F: -v n="${name}" '$1 == n { print $3; exit }' "${GROUP}")
+    [ -n "${gid}" ] || die "cannot determine GID for existing group ${name}"
+else
+    gid=${uid}
+    while awk -F: -v g="${gid}" '$3 == g { found = 1 } END { exit !found }' "${GROUP}"; do
+        gid=$((gid + 1))
+        [ "${gid}" -le "${uid_max}" ] || die "no free GID in ${uid_min}..${uid_max}"
+    done
+fi
+
+# Validate supplementary groups before touching any account database.
+for _g in $(printf '%s\n' "${supp_groups}" | tr ',' ' '); do
+    [ -n "${_g}" ] || continue
+    [ "${_g}" != "${name}" ] || continue
+    if ! awk -F: -v g="${_g}" '$1 == g { found = 1 } END { exit !found }' "${GROUP}"; then
+        die "group does not exist: ${_g}"
+    fi
+done
+
+if [ "${system_account}" -eq 1 ] && [ "${make_home}" -eq 0 ]; then
+    home=/nonexistent
+else
+    home=/home/${name}
+fi
+
+tmp_passwd="${PASSWD}.useradd.$$"
+tmp_group="${GROUP}.useradd.$$"
+tmp_shadow="${SHADOW}.useradd.$$"
+cleanup() {
+    rm -f "${tmp_passwd}" "${tmp_group}" "${tmp_shadow}"
+}
+trap cleanup 0 1 2 15
+
+cp "${PASSWD}" "${tmp_passwd}"
+cp "${GROUP}" "${tmp_group}"
+
+printf '%s:x:%s:%s::%s:%s\n' \
+    "${name}" "${uid}" "${gid}" "${home}" "${login_shell}" >> "${tmp_passwd}"
+
+if ! awk -F: -v n="${name}" '$1 == n { found = 1 } END { exit !found }' "${GROUP}"; then
+    printf '%s:x:%s:\n' "${name}" "${gid}" >> "${tmp_group}"
+fi
+
+# Add the user to each requested supplementary group exactly once.
+if [ -n "${supp_groups}" ]; then
+    awk -F: -v OFS=: -v n="${name}" -v list="${supp_groups}" '
+        BEGIN {
+            count = split(list, groups, ",")
+            for (i = 1; i <= count; i++) {
+                if (groups[i] != "")
+                    wanted[groups[i]] = 1
+            }
+        }
+        {
+            if ($1 in wanted) {
+                have = 0
+                count = split($4, members, ",")
+                for (i = 1; i <= count; i++)
+                    if (members[i] == n)
+                        have = 1
+                if (!have) {
+                    if ($4 == "")
+                        $4 = n
+                    else
+                        $4 = $4 "," n
+                }
+                delete wanted[$1]
+            }
+            print
+        }
+        END {
+            for (g in wanted) {
+                printf "useradd: group does not exist: %s\n", g > "/dev/stderr"
+                exit 1
+            }
+        }
+    ' "${tmp_group}" > "${tmp_group}.new" || {
+        rm -f "${tmp_group}.new"
+        die "failed to update supplementary groups"
+    }
+    mv "${tmp_group}.new" "${tmp_group}"
+fi
+
+# Create the shadow entry with the password locked; the user can unlock it
+# with passwd(1).
+if [ -f "${SHADOW}" ]; then
+    cp "${SHADOW}" "${tmp_shadow}"
+    chmod 0600 "${tmp_shadow}"
+    _days=$(( $(date +%s) / 86400 ))
+    printf '%s:!:%s:0:99999:7:::\n' "${name}" "${_days}" >> "${tmp_shadow}"
+fi
+
+if [ "${make_home}" -eq 1 ]; then
+    if [ -e "${home}" ] && [ ! -d "${home}" ]; then
+        die "home path exists and is not a directory: ${home}"
+    fi
+    mkdir -p "${home}"
+    if [ -d /etc/skel ]; then
+        cp -a /etc/skel/. "${home}/" 2>/dev/null || true
+    fi
+    chown "${uid}:${gid}" "${home}"
+    chmod 0755 "${home}"
+fi
+
+chmod 0644 "${tmp_passwd}" "${tmp_group}"
+if [ -f "${SHADOW}" ]; then
+    chmod 0600 "${tmp_shadow}"
+    mv "${tmp_shadow}" "${SHADOW}"
+fi
+mv "${tmp_group}" "${GROUP}"
+mv "${tmp_passwd}" "${PASSWD}"
+
+trap - 0 1 2 15
+printf 'useradd: created user %s (uid=%s gid=%s home=%s)\n' \
+    "${name}" "${uid}" "${gid}" "${home}"

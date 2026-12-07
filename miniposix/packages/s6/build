@@ -20,13 +20,13 @@ build_one() {
 
 COMMON_SYSDEP="--with-sysdep-devurandom=yes --with-sysdep-posixspawnearlyreturn=no --with-sysdep-procselfexe=/proc/self/exe"
 # shellcheck disable=SC2086
-build_one skalibs-2.14.5.0 --host="${TARGET}" --libdir=/usr/lib/skalibs --sysdepdir=/usr/lib/skalibs/sysdeps --with-default-path=/usr/bin:/bin ${COMMON_SYSDEP}
+build_one skalibs-2.16.0.0 --host="${TARGET}" --libdir=/usr/lib/skalibs --sysdepdir=/usr/lib/skalibs/sysdeps --with-default-path=/usr/bin:/bin ${COMMON_SYSDEP}
 SKA_FLAGS="--host=${TARGET} --with-sysdeps=${DESTDIR}/usr/lib/skalibs/sysdeps --with-include=${DESTDIR}/usr/include --with-lib=${DESTDIR}/usr/lib/skalibs --with-lib=${DESTDIR}/usr/lib --with-lib=${DESTDIR}/lib --with-dynlib=${DESTDIR}/usr/lib --with-dynlib=${DESTDIR}/lib --enable-static --disable-shared --enable-allstatic --enable-static-libc"
 # shellcheck disable=SC2086
-build_one execline-2.9.8.0 ${SKA_FLAGS}
+build_one execline-2.10.0.0 ${SKA_FLAGS}
 # shellcheck disable=SC2086
-build_one s6-2.14.0.0 ${SKA_FLAGS}
+build_one s6-2.15.1.1 ${SKA_FLAGS}
 # shellcheck disable=SC2086
-build_one s6-rc-0.5.6.0 ${SKA_FLAGS}
+build_one s6-rc-0.8.0.2 ${SKA_FLAGS}
 # shellcheck disable=SC2086
-build_one s6-linux-init-1.2.0.0 ${SKA_FLAGS}
+build_one s6-linux-init-1.2.0.2 ${SKA_FLAGS}

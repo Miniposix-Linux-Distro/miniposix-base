@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wait briefly before s6-supervise restarts getty. Without this a fast
+# login failure can spin the supervision loop and flood the console.
+sleep 1

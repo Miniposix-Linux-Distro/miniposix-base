@@ -1,7 +1,25 @@
 # /etc/profile - minimal POSIX profile
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LANG=C.UTF-8
+export SSL_CERT_FILE=/etc/ssl/cert.pem
+export EDITOR=vi
+export PAGER=more
 umask 022
 [ -f /etc/hostname ] && HOSTNAME=$(cat /etc/hostname) && export HOSTNAME
-PS1='$(id -un)@${HOSTNAME:-miniposix}:$PWD\$ '
+
+# Keep an interactive shell usable when the terminal type was not passed in
+# (serial consoles, chroot, su without -l).
+[ "${TERM:-dumb}" = "dumb" ] && export TERM=linux
+
+# Command history for shells that support it (dash keeps its own buffer).
+export HISTFILE="${HOME}/.sh_history"
+export HISTSIZE=1000
+
+# Prompt: '#' for root, '$' for everyone else. $PWD and $(id -un) are left
+# unexpanded so the shell re-evaluates them on every prompt.
+if [ "$(id -u)" -eq 0 ]; then
+    PS1='$(id -un)@${HOSTNAME:-miniposix}:$PWD# '
+else
+    PS1='$(id -un)@${HOSTNAME:-miniposix}:$PWD$ '
+fi
 export PS1

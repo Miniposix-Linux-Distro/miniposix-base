@@ -1,0 +1,11 @@
+--- a/drivers/video/console/Kconfig
++++ b/drivers/video/console/Kconfig
+@@ -6,7 +6,7 @@
+ menu "Console display driver support"
+ 
+ config VGA_CONSOLE
+-	bool "VGA text console" if EXPERT || !X86
++	bool "VGA text console"
+ 	depends on ALPHA || X86 || \
+ 		(ARM && ARCH_FOOTBRIDGE) || \
+ 		(MIPS && (MIPS_MALTA || SIBYTE_BCM112X || SIBYTE_SB1250 || SIBYTE_BCM1x80 || SNI_RM))

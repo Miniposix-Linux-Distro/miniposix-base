@@ -1,0 +1,60 @@
+From: Miniposix <miniposix@example.invalid>
+Subject: sched: implement the POSIX scheduler policy functions
+
+musl ships sched_getparam, sched_setparam, sched_getscheduler and
+sched_setscheduler as stubs that always fail with ENOSYS, although Linux
+implements the corresponding syscalls on every architecture musl supports.
+Forward to the syscalls where the numbers exist and keep the ENOSYS stub as
+the portability fallback.
+
+This is what the Open POSIX Test Suite exercises in
+conformance/interfaces/sched_{get,set}param and sched_{get,set}scheduler.
+
+--- a/src/sched/sched_getparam.c
++++ b/src/sched/sched_getparam.c
+@@ -4,5 +4,9 @@
+ 
+ int sched_getparam(pid_t pid, struct sched_param *param)
+ {
++#ifdef SYS_sched_getparam
++	return syscall(SYS_sched_getparam, pid, param);
++#else
+ 	return __syscall_ret(-ENOSYS);
++#endif
+ }
+--- a/src/sched/sched_setparam.c
++++ b/src/sched/sched_setparam.c
+@@ -4,5 +4,9 @@
+ 
+ int sched_setparam(pid_t pid, const struct sched_param *param)
+ {
++#ifdef SYS_sched_setparam
++	return syscall(SYS_sched_setparam, pid, param);
++#else
+ 	return __syscall_ret(-ENOSYS);
++#endif
+ }
+--- a/src/sched/sched_getscheduler.c
++++ b/src/sched/sched_getscheduler.c
+@@ -4,5 +4,9 @@
+ 
+ int sched_getscheduler(pid_t pid)
+ {
++#ifdef SYS_sched_getscheduler
++	return syscall(SYS_sched_getscheduler, pid);
++#else
+ 	return __syscall_ret(-ENOSYS);
++#endif
+ }
+--- a/src/sched/sched_setscheduler.c
++++ b/src/sched/sched_setscheduler.c
+@@ -4,5 +4,9 @@
+ 
+ int sched_setscheduler(pid_t pid, int sched, const struct sched_param *param)
+ {
++#ifdef SYS_sched_setscheduler
++	return syscall(SYS_sched_setscheduler, pid, sched, param);
++#else
+ 	return __syscall_ret(-ENOSYS);
++#endif
+ }

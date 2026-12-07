@@ -1,8 +1,13 @@
 #!/bin/sh
-# Minimal runlevel hook for s6-linux-init.
-# This image starts its services directly from rc.init, so there is no
-# s6-rc bundle switch to perform here.
+# s6-linux-init runlevel hook: switch the s6-rc service set.
 set -eu
 
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
 [ "$#" -gt 0 ] || { echo 'runlevel: fatal: too few arguments' >&2; exit 100; }
-exit 0
+
+# -u: bring services up, -p: prune services no longer in the bundle.
+# s6-rc change blocks until the transition has completed, so stage 2 stays
+# alive while getty and the rest of the default bundle start.
+exec /usr/bin/s6-rc -v2 -up change "$1"

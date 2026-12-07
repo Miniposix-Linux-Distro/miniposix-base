@@ -6,10 +6,10 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=scripts/lib.sh
 . "${SCRIPT_DIR}/lib.sh"
 
-: "${MUSL_VERSION:=1.2.5}"
+: "${MUSL_VERSION:=1.2.6}"
 : "${MUSL_URL:=https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz}"
-# musl 1.2.5 sha256
-: "${MUSL_SHA256:=a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4}"
+# musl 1.2.6 sha256 (same release used by the musl-cross-make toolchain)
+: "${MUSL_SHA256:=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a}"
 
 setup_cross_env
 
@@ -26,8 +26,16 @@ fi
 require_cmd make gcc tar gzip
 
 fetch_verify "${MUSL_URL}" "${MUSL_TAR}" "${MUSL_SHA256}"
+if [ -d "${ROOT}/patches/musl" ]; then
+    # Re-extract so the patch set is applied to a pristine tree; the applied
+    # patch markers below make this idempotent for unchanged patches.
+    clean_dir "${MUSL_SRC}"
+fi
 if [ ! -d "${MUSL_SRC}" ]; then
     extract_tar "${MUSL_TAR}" "${SRC_DIR}"
+fi
+if [ -d "${ROOT}/patches/musl" ]; then
+    apply_patches "${MUSL_SRC}" "${ROOT}/patches/musl"
 fi
 
 clean_dir "${MUSL_BUILD}"

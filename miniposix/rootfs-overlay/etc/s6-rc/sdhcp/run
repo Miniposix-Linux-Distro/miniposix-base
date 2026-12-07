@@ -2,4 +2,15 @@
 # Simple DHCP on first ethernet-like interface; override with /etc/sdhcp.iface
 iface=eth0
 [ -f /etc/sdhcp.iface ] && iface=$(cat /etc/sdhcp.iface)
-exec /usr/sbin/sdhcp "${iface}"
+# sdhcp sends a broadcast DHCPDISCOVER through the bound device, and the kernel
+# rejects that with ENETUNREACH while the link is administratively down. Bring
+# it up first; a failure here is not fatal, s6-supervise retries.
+if command -v ip >/dev/null 2>&1; then
+    ip link set "${iface}" up 2>/dev/null || true
+fi
+if [ -x /sbin/fbsplash ]; then
+    /sbin/fbsplash --set 85 >/dev/null 2>&1
+fi
+# -f keeps sdhcp in the foreground: without it sdhcp daemonizes, s6-supervise
+# sees the parent exit and starts another copy on every restart.
+exec /usr/sbin/sdhcp -f "${iface}"

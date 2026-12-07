@@ -2,3 +2,5 @@
 /target/
 /rootfs/usr/bin/
 /keys/
+/miniposix-core/
+__pycache__/

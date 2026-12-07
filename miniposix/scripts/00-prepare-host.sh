@@ -7,7 +7,8 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 . "${SCRIPT_DIR}/lib.sh"
 
 log "Checking host dependencies"
-require_cmd sh awk sed grep find patch tar xz gzip cpio git sha256sum file make cc
+require_cmd sh awk sed grep find patch tar xz gzip cpio git sha256sum file make cc \
+    meson ninja
 # Optional but recommended; warn only for some
 for _c in curl wget xorriso bison flex bc perl; do
     if ! command -v "${_c}" >/dev/null 2>&1; then
