@@ -1,0 +1,492 @@
+#!/bin/sh
+# miniposix-install - install a Miniposix live system to a GPT disk (BIOS + UEFI)
+#
+# Runs inside the live image, so it is plain POSIX sh on top of dash, sbase,
+# ubase and util-linux. Interactive by default; -a installs without questions.
+set -eu
+
+LOG=/tmp/miniposix-install.log
+: > "${LOG}"
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" | tee -a "${LOG}"
+}
+
+die() {
+    log "ERROR: $*"
+    exit 1
+}
+
+usage() {
+    printf 'usage: %s [options] [device]\n' "$0" >&2
+    printf '\n' >&2
+    printf '  -a            automatic mode: install without asking questions\n' >&2
+    printf '  -d DEVICE     target disk (also accepted as the positional argument)\n' >&2
+    printf '  -H HOSTNAME   hostname for the installed system (default: miniposix)\n' >&2
+    printf '  -P PASSWORD   root password (default: empty)\n' >&2
+    printf '  -u USER:PASS  create USER in the wheel group with PASS\n' >&2
+    printf '  -s SIZE       swap partition size, e.g. 512M or 2G (default: none)\n' >&2
+    printf '  -x SCRIPT     run SCRIPT inside the installed system (post-install)\n' >&2
+    printf '  -h            show this help\n' >&2
+    printf '\n' >&2
+    printf 'Without -a the installer asks for the disk, hostname, root password,\n' >&2
+    printf 'an optional regular user and swap size, showing defaults in brackets.\n' >&2
+    exit 2
+}
+
+AUTO=0
+DEV=
+HOSTNAME_ARG=
+ROOT_PASS=
+ROOT_PASS_SET=0
+USER_SPEC=
+SWAP_SIZE=
+HOOK=
+
+while getopts "ad:H:P:u:s:x:h" _opt; do
+    case "${_opt}" in
+        a) AUTO=1 ;;
+        d) DEV=${OPTARG} ;;
+        H) HOSTNAME_ARG=${OPTARG} ;;
+        P) ROOT_PASS=${OPTARG}; ROOT_PASS_SET=1 ;;
+        u) USER_SPEC=${OPTARG} ;;
+        s) SWAP_SIZE=${OPTARG} ;;
+        x) HOOK=${OPTARG} ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+[ $# -le 1 ] || usage
+if [ $# -eq 1 ]; then
+    [ -z "${DEV}" ] || die "device given twice"
+    DEV=$1
+fi
+
+[ "$(id -u)" -eq 0 ] || die "must be run as root"
+
+# --- helpers -------------------------------------------------------------
+
+ask() {
+    # ask <prompt> [default] -> answer on stdout, prompt on stderr
+    _prompt=$1
+    _default=${2:-}
+    _answer=
+    if [ -n "${_default}" ]; then
+        printf '%s [%s]: ' "${_prompt}" "${_default}" >&2
+    else
+        printf '%s: ' "${_prompt}" >&2
+    fi
+    read -r _answer || _answer=
+    [ -n "${_answer}" ] || _answer=${_default}
+    printf '%s' "${_answer}"
+}
+
+ask_password() {
+    # ask_password <prompt> -> password on stdout, without echoing it
+    _prompt=$1
+    _password=
+    printf '%s: ' "${_prompt}" >&2
+    if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
+        stty -echo
+        read -r _password || _password=
+        stty echo
+        printf '\n' >&2
+    else
+        read -r _password || _password=
+    fi
+    printf '%s' "${_password}"
+}
+
+partition_name() {
+    # partition_name <device> <index>
+    case "$1" in
+        *[0-9]) printf '%sp%s' "$1" "$2" ;;
+        *)      printf '%s%s' "$1" "$2" ;;
+    esac
+}
+
+swap_mb() {
+    # swap_mb <size> -> MiB, 0 disables swap
+    case "${1:-0}" in
+        ""|0)   printf '0' ;;
+        *M|*m)  printf '%s' "${1%[Mm]}" ;;
+        *G|*g)  printf '%s' "$(( ${1%[Gg]} * 1024 ))" ;;
+        *[!0-9]*) die "invalid swap size: $1 (use 0, 512M or 2G)" ;;
+        *)      printf '%s' "$1" ;;
+    esac
+}
+
+list_disks() {
+    printf 'Available disks:\n' >&2
+    for _sys in /sys/class/block/*; do
+        [ -e "${_sys}" ] || continue
+        _name=${_sys##*/}
+        case "${_name}" in
+            loop*|ram*|sr*|md*|dm-*|zram*|nbd*|fd*) continue ;;
+        esac
+        [ -e "${_sys}/partition" ] && continue
+        _sectors=$(cat "${_sys}/size" 2>/dev/null || printf '0')
+        _model=
+        if [ -f "${_sys}/device/model" ]; then
+            _model=$(cat "${_sys}/device/model" 2>/dev/null || true)
+        fi
+        printf '  /dev/%-9s %7s MB  %s\n' \
+            "${_name}" "$((_sectors / 2048))" "${_model}" >&2
+    done
+    if command -v sfdisk >/dev/null 2>&1; then
+        printf '\nPartition table summary:\n' >&2
+        sfdisk -l >&2 2>/dev/null || true
+    fi
+}
+
+set_password() {
+    # set_password <user> <plain password>
+    printf '%s:%s\n' "$1" "$2" | chroot /mnt /usr/sbin/chpasswd || \
+        die "cannot set the password for $1"
+}
+
+# --- gather settings -----------------------------------------------------
+
+if [ -z "${DEV}" ]; then
+    [ "${AUTO}" -eq 0 ] || die "automatic mode needs -d DEVICE"
+    list_disks
+    DEV=$(ask "Target disk" "/dev/vda")
+fi
+
+[ -b "${DEV}" ] || die "not a block device: ${DEV}"
+[ -e "/sys/class/block/$(basename "${DEV}")/partition" ] && \
+    die "refusing to install onto a partition: ${DEV}"
+
+SWAP_MB=$(swap_mb "${SWAP_SIZE}")
+case "${SWAP_MB}" in
+    ''|*[!0-9]*) die "invalid swap size: ${SWAP_SIZE}" ;;
+esac
+[ "${SWAP_MB}" -le 1048576 ] || die "swap size is unreasonably large: ${SWAP_MB}M"
+
+OS_ID="miniposix"
+OS_NAME="Miniposix"
+OS_EDITION="base"
+OS_VERSION=""
+if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    OS_ID=${ID:-${OS_ID}}
+    OS_NAME=${NAME:-${OS_NAME}}
+    OS_EDITION=${EDITION:-${OS_EDITION}}
+    OS_VERSION=${VERSION_ID:-${OS_VERSION}}
+fi
+
+if [ -z "${HOSTNAME_ARG}" ]; then
+    if [ "${AUTO}" -eq 1 ]; then
+        HOSTNAME_ARG=${OS_ID}
+    else
+        HOSTNAME_ARG=$(ask "Hostname" "${OS_ID}")
+    fi
+fi
+printf '%s' "${HOSTNAME_ARG}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$' || \
+    die "invalid hostname: ${HOSTNAME_ARG}"
+
+if [ "${AUTO}" -eq 0 ] && [ "${ROOT_PASS_SET}" -eq 0 ]; then
+    ROOT_PASS=$(ask_password "Root password (empty to leave it disabled)")
+fi
+
+if [ -z "${USER_SPEC}" ] && [ "${AUTO}" -eq 0 ]; then
+    _new_user=$(ask "Regular user name (empty to skip)" "")
+    if [ -n "${_new_user}" ]; then
+        _new_pass=$(ask_password "Password for ${_new_user}")
+        USER_SPEC="${_new_user}:${_new_pass}"
+    fi
+fi
+
+if [ -n "${USER_SPEC}" ]; then
+    case "${USER_SPEC}" in
+        *:*) USER_NAME=${USER_SPEC%%:*}; USER_PASS=${USER_SPEC#*:} ;;
+        *)   die "-u expects USER:PASSWORD" ;;
+    esac
+    [ -n "${USER_NAME}" ] || die "-u needs a user name"
+    printf '%s' "${USER_NAME}" | grep -Eq '^[a-z_][a-z0-9_-]*$' || \
+        die "invalid user name: ${USER_NAME}"
+fi
+
+if [ -n "${HOOK}" ]; then
+    [ -f "${HOOK}" ] || die "post-install script not found: ${HOOK}"
+fi
+
+for _c in sfdisk mkfs.fat mkfs.ext4 blkid mkswap chroot limine mount umount \
+    sync cp mkdir rm chmod chown; do
+    command -v "${_c}" >/dev/null 2>&1 || die "missing required command: ${_c}"
+done
+
+for _limine_f in /usr/share/limine/BOOTX64.EFI /usr/share/limine/limine-bios.sys; do
+    [ -s "${_limine_f}" ] || die "missing Limine boot file: ${_limine_f}"
+done
+
+P1=$(partition_name "${DEV}" 1)
+P2=$(partition_name "${DEV}" 2)
+if [ "${SWAP_MB}" -gt 0 ]; then
+    P3=$(partition_name "${DEV}" 3)
+    ROOT_PART=${P3}
+else
+    ROOT_PART=${P2}
+fi
+
+if grep -qs "^${DEV}" /proc/mounts; then
+    die "${DEV} or one of its partitions is mounted"
+fi
+
+log "Target disk:  ${DEV}"
+if [ "${SWAP_MB}" -gt 0 ]; then
+    log "Partitions:   ${P1} (EFI), ${P2} (swap), ${P3} (root)"
+else
+    log "Partitions:   ${P1} (EFI), ${P2} (root)"
+fi
+log "Hostname:     ${HOSTNAME_ARG}"
+log "Root password:$([ -n "${ROOT_PASS}" ] && printf ' set' || printf ' empty')"
+log "User:         ${USER_NAME:-none}"
+log "Swap:         ${SWAP_MB} MiB"
+
+if [ "${AUTO}" -ne 1 ]; then
+    printf 'This will ERASE %s. Type YES to continue: ' "${DEV}"
+    _answer=
+    read -r _answer || _answer=
+    [ "${_answer}" = "YES" ] || die "aborted by user"
+fi
+
+# Make sure stale mounts from a previous run are not left behind.
+umount /mnt/boot 2>/dev/null || true
+umount /mnt 2>/dev/null || true
+
+# --- partition and format ------------------------------------------------
+
+log "Creating GPT partition table"
+if [ "${SWAP_MB}" -gt 0 ]; then
+    if ! sfdisk --wipe always --wipe-partitions always "${DEV}" <<EOF
+label: gpt
+,256M,U
+,${SWAP_MB}M,S
+,,L
+EOF
+    then
+        die "sfdisk failed"
+    fi
+else
+    if ! sfdisk --wipe always --wipe-partitions always "${DEV}" <<EOF
+label: gpt
+,256M,U
+,,L
+EOF
+    then
+        die "sfdisk failed"
+    fi
+fi
+
+# mdevd creates the partition nodes asynchronously; give it a moment.
+_part=
+for _part in "${P1}" "${ROOT_PART}"; do
+    _i=0
+    while [ ! -b "${_part}" ] && [ "${_i}" -lt 15 ]; do
+        sleep 1
+        _i=$((_i + 1))
+    done
+    [ -b "${_part}" ] || die "partition did not appear: ${_part}"
+done
+if [ "${SWAP_MB}" -gt 0 ] && [ ! -b "${P2}" ]; then
+    sleep 2
+    [ -b "${P2}" ] || die "partition did not appear: ${P2}"
+fi
+
+log "Formatting EFI system partition ${P1} as FAT32"
+mkfs.fat -F 32 -n MINIPOSIX "${P1}" || die "mkfs.fat failed"
+
+if [ "${SWAP_MB}" -gt 0 ]; then
+    log "Formatting swap partition ${P2} (${SWAP_MB} MiB)"
+    mkswap "${P2}" || die "mkswap failed"
+fi
+
+log "Formatting root partition ${ROOT_PART} as ext4"
+mkfs.ext4 -F -L miniposix -m 1 "${ROOT_PART}" || die "mkfs.ext4 failed"
+
+log "Mounting target filesystems"
+mkdir -p /mnt
+mount -t ext4 "${ROOT_PART}" /mnt || die "cannot mount ${ROOT_PART}"
+mkdir -p /mnt/boot
+[ -f /boot/vmlinuz ] || die "missing /boot/vmlinuz in the live system"
+# Keep a copy on the root filesystem too, so /boot/vmlinuz is available even
+# when the ESP is not mounted.
+cp /boot/vmlinuz /mnt/boot/vmlinuz || die "cannot copy kernel to root filesystem"
+mount -t vfat "${P1}" /mnt/boot || die "cannot mount ${P1}"
+
+_cleanup() {
+    sync || true
+    umount /mnt/boot 2>/dev/null || true
+    umount /mnt 2>/dev/null || true
+}
+trap _cleanup 0 1 2 15
+
+# --- copy the live system ------------------------------------------------
+
+log "Copying live system to ${ROOT_PART}"
+for _entry in /*; do
+    case "${_entry}" in
+        /dev|/proc|/sys|/run|/tmp|/mnt|/boot|/init|/lost+found) continue ;;
+    esac
+    log "  ${_entry}"
+    cp -a "${_entry}" /mnt/ || die "copy failed: ${_entry}"
+done
+
+# The ESP is mounted at /mnt/boot, so Limine's boot():/vmlinuz path requires
+# the kernel at the root of the ESP, not inside an ESP-side /boot directory.
+cp /boot/vmlinuz /mnt/boot/vmlinuz || die "cannot copy kernel to ESP"
+chmod 0644 /mnt/boot/vmlinuz
+
+# The live rootfs keeps these as mount points; recreate them on the target.
+mkdir -p /mnt/dev /mnt/proc /mnt/sys /mnt/run /mnt/tmp /mnt/mnt
+chmod 1777 /mnt/tmp
+
+[ -f /mnt/boot/vmlinuz ] || die "missing /boot/vmlinuz on target (was 08 run?)"
+[ -e /mnt/sbin/init ] || die "missing /sbin/init on target"
+
+# cp -a keeps modes, but the setuid helpers are re-applied explicitly: a
+# broken copy here means doas/sudo and passwd silently stop working.
+for _suid in usr/bin/doas usr/bin/passwd usr/bin/su usr/bin/fusermount3; do
+    [ -e "/mnt/${_suid}" ] || die "missing /${_suid} on target"
+    chown 0:0 "/mnt/${_suid}"
+    chmod 4755 "/mnt/${_suid}"
+done
+[ -f /mnt/etc/doas.conf ] || die "missing /etc/doas.conf on target"
+chown 0:0 /mnt/etc/doas.conf /mnt/etc/shadow
+chmod 0600 /mnt/etc/doas.conf /mnt/etc/shadow
+
+# --- identify the new filesystems ---------------------------------------
+
+# Prefer sfdisk for GPT partition UUIDs: the minimal blkid in this image does
+# not support PARTUUID queries reliably.
+if [ "${SWAP_MB}" -gt 0 ]; then
+    ROOT_PART_NUM=3
+else
+    ROOT_PART_NUM=2
+fi
+
+ROOT_PARTUUID=$(sfdisk --part-uuid "${DEV}" "${ROOT_PART_NUM}" 2>/dev/null || true)
+ROOT_PARTUUID=$(printf '%s' "${ROOT_PARTUUID}" | tr -d '"' | tr 'A-F' 'a-f')
+if [ -z "${ROOT_PARTUUID}" ]; then
+    ROOT_PARTUUID=$(blkid -s PARTUUID -o value "${ROOT_PART}" 2>/dev/null || true)
+    ROOT_PARTUUID=$(printf '%s' "${ROOT_PARTUUID}" | tr -d '"' | tr 'A-F' 'a-f')
+fi
+[ -n "${ROOT_PARTUUID}" ] || die "cannot determine root PARTUUID for ${ROOT_PART}"
+
+ROOT_UUID=$(blkid -s UUID -o value "${ROOT_PART}" 2>/dev/null || true)
+ESP_UUID=$(blkid -s UUID -o value "${P1}" 2>/dev/null || true)
+ROOT_UUID=$(printf '%s' "${ROOT_UUID}" | tr -d '"')
+ESP_UUID=$(printf '%s' "${ESP_UUID}" | tr -d '"')
+[ -n "${ROOT_UUID}" ] || die "cannot determine root filesystem UUID for ${ROOT_PART}"
+[ -n "${ESP_UUID}" ] || die "cannot determine ESP UUID for ${P1}"
+
+# ubase's mkswap does not record a UUID, and its swapon -a passes the fstab
+# source straight to swapon(2) instead of resolving UUID= through libblkid.
+# The swap entry therefore names the partition device.
+log "Writing /etc/fstab"
+{
+    printf '%s\n' '# <source>                <target>  <type>     <options>                <dump> <pass>'
+    printf 'UUID=%s         /         ext4       defaults,noatime         0      1\n' "${ROOT_UUID}"
+    printf 'UUID=%s          /boot     vfat       defaults,noatime         0      2\n' "${ESP_UUID}"
+    if [ "${SWAP_MB}" -gt 0 ]; then
+        printf '%-25s none      swap       sw                       0      0\n' "${P2}"
+    fi
+    printf '%s\n' 'proc                      /proc     proc       defaults                 0      0'
+    printf '%s\n' 'sysfs                     /sys      sysfs      defaults                 0      0'
+    printf '%s\n' 'devtmpfs                  /dev      devtmpfs   mode=0755,nosuid         0      0'
+    printf '%s\n' 'tmpfs                     /run      tmpfs      mode=0755,nosuid,nodev   0      0'
+    printf '%s\n' 'tmpfs                     /tmp      tmpfs      mode=1777,nosuid,nodev   0      0'
+} > /mnt/etc/fstab
+
+log "Writing hostname and hosts"
+printf '%s\n' "${HOSTNAME_ARG}" > /mnt/etc/hostname
+{
+    printf '%s\n' '127.0.0.1 localhost'
+    printf '%s\n' '::1       localhost'
+    printf '127.0.1.1 %s\n' "${HOSTNAME_ARG}"
+} > /mnt/etc/hosts
+
+# --- accounts ------------------------------------------------------------
+
+if [ -n "${ROOT_PASS}" ]; then
+    log "Setting the root password"
+    set_password root "${ROOT_PASS}"
+fi
+
+if [ -n "${USER_SPEC}" ]; then
+    log "Creating user ${USER_NAME} (wheel group)"
+    chroot /mnt /usr/sbin/useradd -m -G wheel "${USER_NAME}" || \
+        die "cannot create user ${USER_NAME}"
+    set_password "${USER_NAME}" "${USER_PASS}"
+fi
+
+if [ -n "${HOOK}" ]; then
+    log "Running post-install script ${HOOK}"
+    cp "${HOOK}" /mnt/tmp/post-install.sh || die "cannot copy the post-install script"
+    chmod 0755 /mnt/tmp/post-install.sh
+    chroot /mnt /bin/sh /tmp/post-install.sh || die "post-install script failed"
+    rm -f /mnt/tmp/post-install.sh
+fi
+
+# --- bootloader ----------------------------------------------------------
+
+log "Installing Limine (UEFI + BIOS)"
+mkdir -p /mnt/boot/EFI/BOOT /mnt/boot/limine /mnt/boot/boot/limine
+
+# UEFI fallback loader path (removable media / default boot path).
+cp /usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI || \
+    die "cannot install BOOTX64.EFI"
+
+# BIOS stage 2/3: place copies in the locations Limine commonly probes.
+cp /usr/share/limine/limine-bios.sys /mnt/boot/limine/limine-bios.sys || \
+    die "cannot install limine-bios.sys"
+cp /usr/share/limine/limine-bios.sys /mnt/boot/limine-bios.sys || \
+    die "cannot install /boot/limine-bios.sys"
+cp /usr/share/limine/limine-bios.sys /mnt/boot/boot/limine/limine-bios.sys || \
+    die "cannot install /boot/boot/limine/limine-bios.sys"
+
+_entry_name="${OS_NAME}"
+[ -n "${OS_VERSION}" ] && _entry_name="${OS_NAME} ${OS_VERSION}"
+
+cat > /mnt/boot/limine/limine.conf <<EOF
+timeout: 5
+resolution: 1024x768x32
+
+/${_entry_name}
+    protocol: linux
+    path: boot():/vmlinuz
+    cmdline: root=PARTUUID=${ROOT_PARTUUID} rootwait rw console=tty1 console=ttyS0,115200 quiet loglevel=0 rd.systemd.show_status=false vt.global_cursor_default=0 fbcon=logo-pos:center,logo-count:1
+EOF
+# Duplicate the config in common probe locations.
+cp /mnt/boot/limine/limine.conf /mnt/boot/limine.conf
+cp /mnt/boot/limine/limine.conf /mnt/boot/boot/limine/limine.conf
+
+# Sanity-check the files the firmware/BIOS stage will actually look for.
+[ -s /mnt/boot/EFI/BOOT/BOOTX64.EFI ] || die "BOOTX64.EFI is missing or empty"
+[ -s /mnt/boot/limine/limine-bios.sys ] || die "limine-bios.sys is missing or empty"
+[ -s /mnt/boot/limine/limine.conf ] || die "limine.conf is missing or empty"
+[ -s /mnt/boot/vmlinuz ] || die "kernel is missing or empty on ESP"
+
+log "Running limine bios-install on ${DEV}"
+limine bios-install "${DEV}" >"${LOG}.limine" 2>&1 || {
+    cat "${LOG}.limine" >> "${LOG}" 2>/dev/null || true
+    cat "${LOG}.limine" >&2 2>/dev/null || true
+    die "limine bios-install failed"
+}
+cat "${LOG}.limine" >> "${LOG}" 2>/dev/null || true
+log "limine bios-install completed"
+
+log "Syncing and unmounting"
+sync
+umount /mnt/boot || die "cannot unmount /mnt/boot"
+umount /mnt || die "cannot unmount /mnt"
+trap - 0 1 2 15
+
+log "Installation complete."
+log "Hostname: ${HOSTNAME_ARG}; reboot from ${DEV}."
+if [ -n "${USER_SPEC}" ]; then
+    log "Log in as ${USER_NAME} and use 'doas' or 'sudo' (wheel group)."
+fi

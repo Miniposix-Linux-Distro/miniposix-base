@@ -4,3 +4,9 @@
 /keys/
 /miniposix-core/
 __pycache__/
+/miniposix-base/build/
+/miniposix-base/*.iso
+/miniposix-base/*.qcow2
+/miniposix-base/*.img
+/miniposix-base/*.raw
+*.pyc

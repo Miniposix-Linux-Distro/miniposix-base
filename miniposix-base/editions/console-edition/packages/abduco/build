@@ -1,0 +1,60 @@
+#!/bin/sh
+# shellcheck shell=sh
+set -eu
+
+: "${ABDUCO_VERSION:=0.6}"
+: "${ABDUCO_URL:=https://github.com/martanne/abduco/releases/download/v${ABDUCO_VERSION}/abduco-${ABDUCO_VERSION}.tar.gz}"
+: "${ABDUCO_SHA256:=3d0f20a7f1dbbb94e58de0edb8eeaa1e27c013a717691ff16ac2384b20f04903}"
+
+if [ -n "${CROSS_COMPILE:-}" ]; then
+    : "${CC:=${CROSS_COMPILE}gcc}"
+    : "${AR:=${CROSS_COMPILE}ar}"
+    : "${RANLIB:=${CROSS_COMPILE}ranlib}"
+    : "${STRIP:=${CROSS_COMPILE}strip}"
+fi
+: "${CC:=cc}"
+
+need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "missing command: $1" >&2; exit 1; }; }
+need_cmd tar
+need_cmd make
+need_cmd sha256sum
+
+fetch() {
+    _url=$1; _dst=$2
+    [ -f "${_dst}" ] && return 0
+    if command -v curl >/dev/null 2>&1; then curl -fsSL -o "${_dst}.part" "${_url}";
+    elif command -v wget >/dev/null 2>&1; then wget -q -O "${_dst}.part" "${_url}";
+    else echo "curl/wget required" >&2; exit 1; fi
+    mv "${_dst}.part" "${_dst}"
+}
+
+SRC_TOP=${SRC_DIR:-$PWD}
+DEST=${DESTDIR:-$PWD/out}
+mkdir -p "${SRC_TOP}" "${DEST}/usr/bin" "${DEST}/usr/share/man/man1"
+
+TAR="${SRC_TOP}/abduco-${ABDUCO_VERSION}.tar.gz"
+fetch "${ABDUCO_URL}" "${TAR}"
+echo "${ABDUCO_SHA256}  ${TAR}" | sha256sum -c -
+
+WORK=${BUILD_DIR:-/tmp}/abduco-build
+rm -rf "${WORK}"
+mkdir -p "${WORK}"
+tar -xzf "${TAR}" -C "${WORK}"
+cd "${WORK}/abduco-${ABDUCO_VERSION}"
+
+make clean >/dev/null 2>&1 || true
+make CC="${CC}" CFLAGS="${CFLAGS:--Os -pipe}" LDFLAGS="${LDFLAGS:--static}" PREFIX=/usr
+
+cp abduco "${DEST}/usr/bin/abduco"
+chmod 0755 "${DEST}/usr/bin/abduco"
+if [ -f abduco.1 ]; then
+    cp abduco.1 "${DEST}/usr/share/man/man1/abduco.1"
+fi
+
+if command -v file >/dev/null 2>&1; then
+    file "${DEST}/usr/bin/abduco" | grep -q "statically linked" || {
+        echo "not static: ${DEST}/usr/bin/abduco" >&2
+        file "${DEST}/usr/bin/abduco" >&2
+        exit 1
+    }
+fi

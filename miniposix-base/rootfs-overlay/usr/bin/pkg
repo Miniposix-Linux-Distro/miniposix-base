@@ -1,0 +1,405 @@
+#!/bin/sh
+# pkg - minimal package manager: builds recipes from packages/*/ and installs
+# binaries from signed miniposix repositories.
+set -eu
+
+: "${PKG_ROOT:=/}"
+: "${PKG_DB:=${PKG_ROOT%/}/var/db/pkg/installed}"
+: "${PKG_REPO:=/var/lib/pkg/repo}"
+: "${PKG_SRC:=${PKG_ROOT%/}/var/cache/pkg/src}"
+: "${PKG_BIN:=${PKG_ROOT%/}/var/cache/pkg/bin}"
+: "${PKG_BUILD:=${PKG_ROOT%/}/var/cache/pkg/build}"
+: "${PKG_URL:=https://github.com/Miniposix-Linux-Distro/miniposix-core/releases/latest/download}"
+: "${PKG_KEY:=${PKG_ROOT%/}/etc/pkg/miniposix-core.pub}"
+: "${PKG_INDEX:=${PKG_ROOT%/}/var/db/pkg/index}"
+: "${PKG_INDEX_DIR:=${PKG_ROOT%/}/var/lib/pkg/indexes}"
+: "${PKG_REPOS:=${PKG_ROOT%/}/etc/pkg/repositories}"
+: "${PKG_OFFLINE:=}"
+
+log() { printf 'pkg: %s\n' "$*" >&2; }
+die() { printf 'pkg: ERROR: %s\n' "$*" >&2; exit 1; }
+usage() {
+    printf 'usage: pkg {update|search|install|upgrade|build|remove|checksum|list} [name]\n' >&2
+    exit 1
+}
+
+pkg_dir() {
+    _n=$1
+    _p="${PKG_PATH:-${PKG_REPO}}"
+    _ifs=$IFS; IFS=:
+    for _d in ${_p}; do
+        [ -n "${_d}" ] || continue
+        if [ -f "${_d}/${_n}/build" ]; then IFS=${_ifs}; printf '%s\n' "${_d}/${_n}"; return 0; fi
+    done
+    IFS=${_ifs}
+    return 1
+}
+
+read_version() {
+    [ -f "$1/version" ] && head -n 1 "$1/version" | awk '{print $1}' || printf '0\n'
+}
+
+fetch_sources() {
+    _n=$1; _d=$2
+    [ -f "${_d}/sources" ] || return 0
+    mkdir -p "${PKG_SRC}/${_n}"
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _url=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _out=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -n "${_out}" ] || _out=$(basename "${_url}")
+        case "${_url}" in
+            git+*)
+                _git=$(printf '%s\n' "${_url}" | sed 's/^git+//; s/@.*$//')
+                _ref=$(printf '%s\n' "${_url}" | sed -n 's/.*@//p')
+                _dst="${PKG_SRC}/${_n}/${_out}"
+                if [ -d "${_dst}/.git" ]; then
+                    (cd "${_dst}" && git fetch --depth 1 origin "${_ref}" && git checkout FETCH_HEAD) >/dev/null 2>&1 || true
+                else
+                    rm -rf "${_dst}"
+                    git init "${_dst}" >/dev/null
+                    (cd "${_dst}" && git remote add origin "${_git}" && git fetch --depth 1 origin "${_ref}" && git checkout FETCH_HEAD) >/dev/null
+                fi
+                ;;
+            *)
+                _dst="${PKG_SRC}/${_n}/${_out}"
+                if [ ! -f "${_dst}" ]; then
+                    log "fetch ${_url}"
+                    if command -v curl >/dev/null 2>&1; then curl -fsSL -o "${_dst}" "${_url}";
+                    elif command -v wget >/dev/null 2>&1; then wget -q -O "${_dst}" "${_url}";
+                    else die "curl/wget required"; fi
+                fi
+                ;;
+        esac
+    done < "${_d}/sources"
+}
+
+verify_checksums() {
+    _n=$1; _d=$2
+    [ -f "${_d}/checksums" ] || { log "no checksums for ${_n}"; return 0; }
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _sum=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _f=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -f "${PKG_SRC}/${_n}/${_f}" ] || die "missing source: ${_f}"
+        _act=$(sha256sum "${PKG_SRC}/${_n}/${_f}" | awk '{print $1}')
+        [ "${_sum}" = "${_act}" ] || die "checksum mismatch: ${_f}"
+    done < "${_d}/checksums"
+}
+
+do_checksum() {
+    _n=$1; _d=$(pkg_dir "${_n}") || die "not found: ${_n}"
+    fetch_sources "${_n}" "${_d}"
+    : > "${_d}/checksums.tmp"
+    [ -f "${_d}/sources" ] || { : > "${_d}/checksums"; return 0; }
+    while IFS= read -r _line || [ -n "${_line}" ]; do
+        [ -z "${_line}" ] && continue
+        case "${_line}" in \#*) continue ;; esac
+        _url=$(printf '%s\n' "${_line}" | awk '{print $1}')
+        _out=$(printf '%s\n' "${_line}" | awk '{print $2}')
+        [ -n "${_out}" ] || _out=$(basename "${_url}")
+        case "${_url}" in git+*) continue ;; esac
+        sha256sum "${PKG_SRC}/${_n}/${_out}" | awk -v n="${_out}" '{print $1"  "n}' >> "${_d}/checksums.tmp"
+    done < "${_d}/sources"
+    mv "${_d}/checksums.tmp" "${_d}/checksums"
+    log "wrote ${_d}/checksums"
+}
+
+do_build() {
+    _n=$1; _d=$(pkg_dir "${_n}") || die "not found: ${_n}"
+    _v=$(read_version "${_d}")
+    _w="${PKG_BUILD}/${_n}"; _dest="${_w}/pkg"; _pkg="${PKG_BIN}/${_n}@${_v}.tar.gz"
+    rm -rf "${_w}"; mkdir -p "${_w}/src" "${_dest}" "${PKG_BIN}" "${PKG_SRC}/${_n}"
+    fetch_sources "${_n}" "${_d}"
+    verify_checksums "${_n}" "${_d}"
+    for _f in "${PKG_SRC}/${_n}"/*; do
+        [ -e "${_f}" ] || continue
+        case "${_f}" in
+            *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar) tar -xf "${_f}" -C "${_w}/src" ;;
+            *) cp -a "${_f}" "${_w}/src/" ;;
+        esac
+    done
+    [ -f "${_d}/build" ] || die "missing build script"
+    (cd "${_w}/src" && DESTDIR="${_dest}" PKG_DIR="${_d}" PKG_NAME="${_n}" PKG_VERSION="${_v}" sh "${_d}/build")
+    (cd "${_dest}" && tar -czf "${_pkg}" .)
+    log "built ${_pkg}"
+}
+
+# --- repositories ----------------------------------------------------------
+
+repo_fetch() {
+    _url=$1; _dest=$2
+    mkdir -p "$(dirname "${_dest}")"
+    _part="${_dest}.part.$$"
+    if [ -d "${PKG_URL}" ]; then
+        cp "${_url}" "${_part}" || { rm -f "${_part}"; die "cannot read ${_url}"; }
+    elif command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time "${PKG_TIMEOUT:-120}" -o "${_part}" "${_url}" || {
+            rm -f "${_part}"; die "download failed: ${_url}"; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "${_part}" "${_url}" || { rm -f "${_part}"; die "download failed: ${_url}"; }
+    else
+        die "curl/wget required"
+    fi
+    mv "${_part}" "${_dest}"
+}
+
+verify_index() {
+    _index=$1; _key=$2
+    [ -f "${_key}" ] || die "repository key missing: ${_key} (set PKG_KEY or configure /etc/pkg/repositories)"
+    command -v openssl >/dev/null 2>&1 || die "openssl required to verify the repository signature"
+    _out=$(openssl dgst -sha256 -verify "${_key}" -signature "${_index}.sig" "${_index}" 2>&1) || {
+        printf '%s\n' "${_out}" >&2
+        die "repository index signature is invalid (wrong key or modified index): ${_index}"
+    }
+    case "${_out}" in
+        *"Verified OK"*) : ;;
+        *) die "repository index signature is invalid: ${_out}" ;;
+    esac
+}
+
+repo_list() {
+    # Outputs: <name>\t<url>\t<key>
+    if [ -f "${PKG_REPOS}" ]; then
+        while IFS= read -r _line || [ -n "${_line}" ]; do
+            [ -n "${_line}" ] || continue
+            case "${_line}" in \#*) continue ;; esac
+            _name=$(printf '%s\n' "${_line}" | awk '{print $1}')
+            _url=$(printf '%s\n' "${_line}" | awk '{print $2}')
+            _key=$(printf '%s\n' "${_line}" | awk '{print $3}')
+            [ -n "${_name}" ] && [ -n "${_url}" ] && [ -n "${_key}" ] || \
+                die "invalid repository line in ${PKG_REPOS}: ${_line}"
+            printf '%s\t%s\t%s\n' "${_name}" "${_url}" "${_key}"
+        done < "${PKG_REPOS}"
+        return 0
+    fi
+    # Backward-compatible single-repo mode.
+    printf '%s\t%s\t%s\n' "default" "${PKG_URL}" "${PKG_KEY}"
+}
+
+repo_index_path() { printf '%s/%s/index\n' "${PKG_INDEX_DIR}" "$1"; }
+
+repo_update_one() {
+    _name=$1; _url=$2; _key=$3
+    _idx=$(repo_index_path "${_name}")
+    log "fetching index: ${_name} (${_url})"
+    repo_fetch "${_url}/index" "${_idx}"
+    repo_fetch "${_url}/index.sig" "${_idx}.sig"
+    verify_index "${_idx}" "${_key}"
+    log "index verified: ${_name}"
+}
+
+do_update() {
+    _tmp_repos=$(repo_list)
+    [ -n "${_tmp_repos}" ] || die "no repositories configured"
+    printf '%s\n' "${_tmp_repos}" | while IFS=$(printf '\t') read -r _name _url _key || [ -n "${_name}" ]; do
+        [ -n "${_name}" ] || continue
+        repo_update_one "${_name}" "${_url}" "${_key}"
+    done
+    # Keep legacy single-index path in sync for tools that still read it.
+    if [ -f "${PKG_REPOS}" ]; then
+        _first=$(printf '%s\n' "${_tmp_repos}" | head -n 1)
+        _fname=$(printf '%s\n' "${_first}" | awk -F '\t' '{print $1}')
+        if [ -n "${_fname}" ] && [ -f "$(repo_index_path "${_fname}")" ]; then
+            mkdir -p "$(dirname "${PKG_INDEX}")"
+            cp "$(repo_index_path "${_fname}")" "${PKG_INDEX}"
+            cp "$(repo_index_path "${_fname}")".sig "${PKG_INDEX}.sig"
+        fi
+    else
+        :
+    fi
+}
+
+index_ensure() {
+    _tmp_repos=$(repo_list)
+    [ -n "${_tmp_repos}" ] || die "no repositories configured"
+    printf '%s\n' "${_tmp_repos}" | while IFS=$(printf '\t') read -r _name _url _key || [ -n "${_name}" ]; do
+        [ -n "${_name}" ] || continue
+        _idx=$(repo_index_path "${_name}")
+        if [ ! -f "${_idx}" ]; then
+            [ -n "${PKG_OFFLINE}" ] && die "no repository index for ${_name} and PKG_OFFLINE is set"
+            repo_update_one "${_name}" "${_url}" "${_key}"
+        fi
+        verify_index "${_idx}" "${_key}"
+    done
+}
+
+index_line() {
+    # Prints: <repo_name>\t<index line>
+    _pkg=$1
+    repo_list | while IFS=$(printf '\t') read -r _name _url _key || [ -n "${_name}" ]; do
+        [ -n "${_name}" ] || continue
+        _idx=$(repo_index_path "${_name}")
+        [ -f "${_idx}" ] || continue
+        _line=$(awk -F '\t' -v n="${_pkg}" '$1 == n { print; exit }' "${_idx}") || true
+        if [ -n "${_line}" ]; then
+            printf '%s\t%s\n' "${_name}" "${_line}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+index_field() { printf '%s\n' "$1" | awk -F '\t' -v f="$2" '{ print $f }'; }
+
+do_search() {
+    index_ensure
+    _pat=${1:-}
+    printf '%-14s %-10s %-16s %10s\n' "PACKAGE" "REPO" "VERSION" "SIZE"
+    repo_list | while IFS=$(printf '\t') read -r _name _url _key || [ -n "${_name}" ]; do
+        [ -n "${_name}" ] || continue
+        _idx=$(repo_index_path "${_name}")
+        [ -f "${_idx}" ] || continue
+        awk -F '\t' -v pat="${_pat}" -v repo="${_name}" '
+            /^#/ { next }
+            pat == "" || index($1, pat) { printf "%-14s %-10s %-16s %10s\n", $1, repo, $2, $4 }
+        ' "${_idx}"
+    done
+}
+
+install_tarball() {
+    _n=$1; _v=$2; _pkg=$3
+    [ -f "${_pkg}" ] || die "missing package archive: ${_pkg}"
+    _list="${_pkg}.list.$$"
+    tar -tzf "${_pkg}" >"${_list}" || { rm -f "${_list}"; die "corrupt package: ${_pkg}"; }
+    if grep -Eq '^/|(^|/)\.\.(/|$)' "${_list}"; then
+        rm -f "${_list}"
+        die "unsafe path in ${_pkg}"
+    fi
+    _db="${PKG_DB}/${_n}"
+    [ -d "${_db}" ] && do_remove "${_n}"
+    mkdir -p "${_db}" "${PKG_ROOT%/}/"
+    tar -xzf "${_pkg}" -C "${PKG_ROOT%/}/" || { rm -f "${_list}"; die "cannot extract ${_pkg}"; }
+    sed 's#^\./##; /^$/d' "${_list}" | sort -r >"${_db}/manifest"
+    rm -f "${_list}"
+    printf '%s\n' "${_v}" >"${_db}/version"
+    log "installed ${_n} ${_v}"
+}
+
+install_binary_from_repo() {
+    _repo=$1; _n=$2; _line=$3
+    _url=$(repo_list | awk -F '\t' -v r="${_repo}" '$1 == r { print $2; exit }')
+    [ -n "${_url}" ] || die "unknown repository: ${_repo}"
+    _v=$(index_field "${_line}" 2)
+    _sum=$(index_field "${_line}" 3)
+    _file=$(index_field "${_line}" 5)
+    _dst="${PKG_BIN}/${_file}"
+    if [ -f "${_dst}" ]; then
+        _have=$(sha256sum "${_dst}" | awk '{print $1}')
+        [ "${_have}" = "${_sum}" ] || { log "cached ${_file} does not match the index; downloading again"; rm -f "${_dst}"; }
+    fi
+    if [ ! -f "${_dst}" ]; then
+        log "downloading ${_n} ${_v} from ${_repo}"
+        repo_fetch "${_url}/${_file}" "${_dst}"
+    fi
+    _have=$(sha256sum "${_dst}" | awk '{print $1}')
+    [ "${_have}" = "${_sum}" ] || { rm -f "${_dst}"; die "checksum mismatch for ${_file}"; }
+    install_tarball "${_n}" "${_v}" "${_dst}"
+}
+
+do_install() {
+    _n=$1
+    _found=""
+    _repo=""
+    _line=""
+    if [ -z "${PKG_OFFLINE}" ]; then
+        index_ensure
+        _found=$(index_line "${_n}") || _found=""
+    fi
+    if [ -n "${_found}" ]; then
+        _repo=$(printf '%s\n' "${_found}" | awk -F '\t' '{print $1}')
+        _line=$(printf '%s\n' "${_found}" | cut -f2-)
+        log "found ${_n} in ${_repo}"
+        install_binary_from_repo "${_repo}" "${_n}" "${_line}"
+        return 0
+    fi
+    _d=$(pkg_dir "${_n}") || die "not found in repositories or in ${PKG_PATH:-${PKG_REPO}}: ${_n}"
+    [ -n "${PKG_OFFLINE}" ] || log "not in repositories; building ${_n} from source"
+    do_build "${_n}"
+    install_tarball "${_n}" "$(read_version "${_d}")" "${PKG_BIN}/${_n}@$(read_version "${_d}").tar.gz"
+}
+
+do_upgrade() {
+    index_ensure
+    _target=${1:-}
+    _upgraded=0
+    if [ -n "${_target}" ]; then
+        _installed_v=""
+        if [ -f "${PKG_DB}/${_target}/version" ]; then
+            _installed_v=$(head -n 1 "${PKG_DB}/${_target}/version")
+        fi
+        _found=$(index_line "${_target}") || die "not found in repositories: ${_target}"
+        _repo=$(printf '%s\n' "${_found}" | awk -F '\t' '{print $1}')
+        _line=$(printf '%s\n' "${_found}" | cut -f2-)
+        _avail=$(index_field "${_line}" 2)
+        if [ -z "${_installed_v}" ]; then
+            log "${_target} is not installed; installing"
+            install_binary_from_repo "${_repo}" "${_target}" "${_line}"
+            return 0
+        fi
+        if [ "${_installed_v}" = "${_avail}" ]; then
+            log "${_target} is up to date (${_installed_v})"
+            return 0
+        fi
+        log "upgrading ${_target} ${_installed_v} -> ${_avail} (${_repo})"
+        install_binary_from_repo "${_repo}" "${_target}" "${_line}"
+        return 0
+    fi
+
+    [ -d "${PKG_DB}" ] || { log "no packages installed"; return 0; }
+    for _p in "${PKG_DB}"/*; do
+        [ -d "${_p}" ] || continue
+        _n=$(basename "${_p}")
+        _installed_v=$(head -n 1 "${_p}/version" 2>/dev/null || printf '0')
+        _found=$(index_line "${_n}") || true
+        [ -n "${_found}" ] || continue
+        _repo=$(printf '%s\n' "${_found}" | awk -F '\t' '{print $1}')
+        _line=$(printf '%s\n' "${_found}" | cut -f2-)
+        _avail=$(index_field "${_line}" 2)
+        if [ "${_installed_v}" != "${_avail}" ]; then
+            log "upgrading ${_n} ${_installed_v} -> ${_avail} (${_repo})"
+            install_binary_from_repo "${_repo}" "${_n}" "${_line}"
+            _upgraded=$((_upgraded + 1))
+        fi
+    done
+    log "upgrade complete (${_upgraded} package(s) updated)"
+}
+
+do_remove() {
+    _n=$1; _db="${PKG_DB}/${_n}"
+    [ -d "${_db}" ] || die "not installed: ${_n}"
+    if [ -f "${_db}/manifest" ]; then
+        while IFS= read -r _f || [ -n "${_f}" ]; do
+            [ -z "${_f}" ] && continue
+            _p="${PKG_ROOT%/}/${_f}"
+            if [ -L "${_p}" ] || [ -f "${_p}" ]; then rm -f "${_p}";
+            elif [ -d "${_p}" ]; then rmdir "${_p}" 2>/dev/null || true; fi
+        done < "${_db}/manifest"
+    fi
+    rm -rf "${_db}"
+    log "removed ${_n}"
+}
+
+do_list() {
+    [ -d "${PKG_DB}" ] || exit 0
+    for _p in "${PKG_DB}"/*; do
+        [ -d "${_p}" ] || continue
+        _n=$(basename "${_p}")
+        _v=$(read_version "${_p}")
+        printf '%s\t%s\n' "${_n}" "${_v}"
+    done
+}
+
+case ${1:-} in
+    update)   do_update ;;
+    search)   do_search "${2:-}" ;;
+    install)  [ $# -ge 2 ] || usage; shift; for _a in "$@"; do do_install "${_a}"; done ;;
+    upgrade)  do_upgrade "${2:-}" ;;
+    build)    [ $# -ge 2 ] || usage; shift; for _a in "$@"; do do_build "${_a}"; done ;;
+    remove)   [ $# -ge 2 ] || usage; shift; for _a in "$@"; do do_remove "${_a}"; done ;;
+    checksum) [ $# -ge 2 ] || usage; shift; for _a in "$@"; do do_checksum "${_a}"; done ;;
+    list)     do_list ;;
+    *) usage ;;
+esac

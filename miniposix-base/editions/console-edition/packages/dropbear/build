@@ -1,0 +1,112 @@
+#!/bin/sh
+# shellcheck shell=sh
+set -eu
+
+: "${DROPBEAR_VERSION:=2024.86}"
+: "${DROPBEAR_URL:=https://matt.ucc.asn.au/dropbear/releases/dropbear-${DROPBEAR_VERSION}.tar.bz2}"
+: "${DROPBEAR_SHA256:=f48ea2b98ae4b0a41b6edc23e64a042b1a287b9e30f19be89671e8a3c5272651}"
+
+# Use cross toolchain when available.
+if [ -n "${CROSS_COMPILE:-}" ]; then
+    : "${CC:=${CROSS_COMPILE}gcc}"
+    : "${AR:=${CROSS_COMPILE}ar}"
+    : "${RANLIB:=${CROSS_COMPILE}ranlib}"
+    : "${STRIP:=${CROSS_COMPILE}strip}"
+fi
+: "${CC:=cc}"
+: "${AR:=ar}"
+: "${RANLIB:=ranlib}"
+: "${STRIP:=strip}"
+
+need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "missing command: $1" >&2; exit 1; }; }
+need_cmd tar
+need_cmd make
+need_cmd awk
+need_cmd sed
+need_cmd sha256sum
+
+fetch() {
+    _url=$1; _dst=$2
+    [ -f "${_dst}" ] && return 0
+    if command -v curl >/dev/null 2>&1; then curl -fsSL -o "${_dst}.part" "${_url}";
+    elif command -v wget >/dev/null 2>&1; then wget -q -O "${_dst}.part" "${_url}";
+    else echo "curl/wget required" >&2; exit 1; fi
+    mv "${_dst}.part" "${_dst}"
+}
+
+SRC_TOP=${SRC_DIR:-$PWD}
+DEST=${DESTDIR:-$PWD/out}
+mkdir -p "${SRC_TOP}" "${DEST}"
+
+TAR="${SRC_TOP}/dropbear-${DROPBEAR_VERSION}.tar.bz2"
+fetch "${DROPBEAR_URL}" "${TAR}"
+echo "${DROPBEAR_SHA256}  ${TAR}" | sha256sum -c -
+
+WORK=${BUILD_DIR:-/tmp}/dropbear-build
+rm -rf "${WORK}"
+mkdir -p "${WORK}"
+tar -xjf "${TAR}" -C "${WORK}"
+cd "${WORK}/dropbear-${DROPBEAR_VERSION}"
+
+# Minimal static build; disable syslogd dependency assumptions and keep local options.
+CFLAGS="${CFLAGS:--Os -pipe}" LDFLAGS="${LDFLAGS:--static}" ./configure \
+    --host="${TARGET:-x86_64-linux-musl}" \
+    --prefix=/usr \
+    --sbindir=/usr/sbin \
+    --bindir=/usr/bin \
+    --disable-zlib \
+    --disable-syslog \
+    --disable-lastlog \
+    --disable-utmp \
+    --disable-utmpx \
+    --disable-wtmp \
+    --disable-wtmpx \
+    --disable-loginfunc \
+    --disable-pututline \
+    --disable-pututxline
+
+make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" \
+    PROGRAMS="dropbear dbclient dropbearkey scp" \
+    MULTI=1 SCPPROGRESS=1 STATIC=1
+
+make DESTDIR="${DEST}" \
+    PROGRAMS="dropbear dbclient dropbearkey scp" \
+    MULTI=1 install
+
+# Provide conventional names.
+mkdir -p "${DEST}/usr/bin" "${DEST}/usr/sbin" "${DEST}/etc/dropbear"
+[ -x "${DEST}/usr/bin/dropbearmulti" ] || true
+if [ -x "${DEST}/usr/bin/dropbearmulti" ]; then
+    ln -sf dropbearmulti "${DEST}/usr/sbin/dropbear" 2>/dev/null || true
+    ln -sf ../bin/dropbearmulti "${DEST}/usr/bin/dbclient" 2>/dev/null || true
+    ln -sf ../bin/dropbearmulti "${DEST}/usr/bin/dropbearkey" 2>/dev/null || true
+    ln -sf ../bin/dropbearmulti "${DEST}/usr/bin/scp" 2>/dev/null || true
+    ln -sf dbclient "${DEST}/usr/bin/ssh" 2>/dev/null || true
+fi
+
+# Minimal runtime config dir; keys are generated on first boot by admin.
+cat > "${DEST}/etc/dropbear/.keep" <<'EOF'
+EOF
+
+# Simple service helper (manual start; not enabled by default).
+mkdir -p "${DEST}/usr/sbin"
+cat > "${DEST}/usr/sbin/dropbear-service" <<'EOF'
+#!/bin/sh
+set -eu
+mkdir -p /etc/dropbear
+[ -f /etc/dropbear/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null
+[ -f /etc/dropbear/dropbear_rsa_host_key ] || dropbearkey -t rsa -s 3072 -f /etc/dropbear/dropbear_rsa_host_key >/dev/null
+exec /usr/sbin/dropbear -F -E -R
+EOF
+chmod 0755 "${DEST}/usr/sbin/dropbear-service"
+
+# Validate static linkage when possible.
+for b in "${DEST}/usr/bin/dropbearmulti" "${DEST}/usr/sbin/dropbear"; do
+    if [ -f "$b" ] && command -v file >/dev/null 2>&1; then
+        file "$b" | grep -q "statically linked" || {
+            echo "not static: $b" >&2
+            file "$b" >&2
+            exit 1
+        }
+    fi
+done

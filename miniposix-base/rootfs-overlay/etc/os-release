@@ -1,0 +1,9 @@
+NAME="Miniposix Base"
+PRETTY_NAME="Miniposix Base W26"
+ID=miniposix-base
+ID_LIKE=miniposix
+VERSION_ID="W26"
+VERSION="W26"
+VERSION_CODENAME="base"
+EDITION="base"
+HOME_URL="https://github.com/Miniposix-Linux-Distro"

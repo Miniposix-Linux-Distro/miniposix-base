@@ -1,0 +1,2 @@
+Miniposix Console Edition (W26)
+Login with root, then use `pkg update` and `pkg install <name>`.

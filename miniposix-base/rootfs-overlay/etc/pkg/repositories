@@ -1,0 +1,5 @@
+# name	url	public_key
+# One repository per line. Lines starting with # and blank lines are ignored.
+# The first matching repository wins for install/search.
+miniposix-core	https://github.com/Miniposix-Linux-Distro/miniposix-core/releases/latest/download	/etc/pkg/miniposix-core.pub
+# miniposix-extra	https://github.com/Miniposix-Linux-Distro/miniposix-extra/releases/latest/download	/etc/pkg/miniposix-extra.pub
